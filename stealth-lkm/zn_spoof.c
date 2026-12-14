@@ -32,12 +32,14 @@ static const char spoofed_io[] =
     "cancelled_write_bytes: 0\n";
 
 static bool should_spoof_task(struct task_struct *task) {
-  unsigned int uid, tgt;
+  unsigned int uid, app_id, tgt;
 
   if (!task) return false;
   uid = from_kuid_munged(&init_user_ns, task_uid(task));
   tgt = READ_ONCE(target_uid);
-  return tgt != 0 ? uid == tgt : (uid >= 90000 && uid < 100000);
+  if (tgt != 0) return uid == tgt;
+  app_id = uid % 100000U;
+  return app_id >= 90000U && app_id < 100000U;
 }
 
 static int io_entry_proc(struct kretprobe_instance *ri, struct pt_regs *regs) {

@@ -82,6 +82,7 @@ function mock(command) {
       lkm: 1,
       lkm_enabled: 1,
       susfs_supported: 1,
+      susfs_enabled: 1,
       susfs: "v1.5.7",
       flag: 0,
       skip_hyos: 0,
@@ -307,35 +308,49 @@ function renderModules() {
   });
   if (data?.zn?.length) znCard.append(el("div", "card-sub", "Module toggles take effect after a reboot."));
   pageNode.append(znCard);
-  pageNode.append(renderDiagnostics());
   return pageNode;
+}
+
+function actionSwitchRow(title, meta, action, checked, disabled = false) {
+  const line = el("div", disabled ? "row disabled" : "row");
+  const body = el("div", "body");
+  body.append(el("div", "title", title));
+  if (meta) body.append(el("div", "meta", meta));
+  line.append(body);
+  const label = el("label", "switch");
+  const input = el("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.disabled = disabled;
+  input.dataset.actionToggle = action;
+  label.append(input, el("span", "track"));
+  line.append(label);
+  return line;
 }
 
 function renderActions() {
   const pageNode = el("div", "page");
-  const monitorCard = card("Init monitor");
-  const start = el("button", "action primary", "Start tracing");
-  start.dataset.action = "monitor-start";
-  const pause = el("button", "action", "Pause tracing");
-  pause.dataset.action = "monitor-pause";
-  const stop = el("button", "action", "Exit monitor");
-  stop.dataset.action = "monitor-exit";
-  monitorCard.append(start, pause, stop);
-  pageNode.append(monitorCard);
 
   const znCard = card("Zygisk Next API");
-  const toggle = el("button", "action", data?.flag === 1 ? "Enable ZN loader" : "Disable ZN loader");
-  toggle.dataset.action = "zn-toggle";
-  const hyosToggle = el("button", "action", data?.skip_hyos === 1 ? "Restore HyperOS hooks" : "Skip HyperOS hooks");
-  hyosToggle.dataset.action = "hyos-toggle";
-  znCard.append(toggle, hyosToggle);
+  znCard.append(actionSwitchRow("ZN loader", "Native ZN module injection (reboot to apply)", "zn-toggle", data?.flag !== 1));
+  znCard.append(actionSwitchRow("HyperOS hooks", "HyperOS spawner companion hooks (reboot to apply)", "hyos-toggle", data?.skip_hyos !== 1));
   pageNode.append(znCard);
 
-  const stealthCard = card("Stealth Module", "LKM based stealth module");
-  const lkmToggle = el("button", "action", data?.lkm_enabled === 1 ? "Disable stealth module" : "Enable stealth module");
-  lkmToggle.dataset.action = "lkm-toggle";
-  stealthCard.append(lkmToggle);
+  const stealthCard = card("Stealth Module");
+  stealthCard.append(actionSwitchRow("LKM based stealth module", "Kernel io-accounting spoof (persistent)", "lkm-toggle", data?.lkm_enabled === 1));
+  const susfsOk = data?.susfs_supported === 1;
+  stealthCard.append(actionSwitchRow(
+    "SUSFS module hiding",
+    susfsOk ? `Hide module files and maps via SUSFS ${data?.susfs || ""} (reboot to apply)`.replace(/\s+\(/, " (") : "SUSFS not supported on this device",
+    "susfs-toggle",
+    susfsOk && data?.susfs_enabled === 1,
+    !susfsOk,
+  ));
+  if (data?.lkm !== 1 && data?.lkm_err) {
+    stealthCard.append(el("div", "card-sub", `Last load error: ${data.lkm_err}`));
+  }
   pageNode.append(stealthCard);
+  pageNode.append(renderDiagnostics());
   return pageNode;
 }
 
@@ -478,21 +493,6 @@ async function runAction(action) {
         await loadDiag();
         render();
         break;
-      case "monitor-start":
-        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl start`), "Monitor start requested", "Monitor start failed");
-        await loadData();
-        render();
-        break;
-      case "monitor-pause":
-        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl stop`), "Monitor paused", "Monitor pause failed");
-        await loadData();
-        render();
-        break;
-      case "monitor-exit":
-        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl exit`), "Monitor exiting", "Monitor exit failed");
-        await loadData();
-        render();
-        break;
       case "logs-reload":
         await loadLogs();
         render();
@@ -535,9 +535,18 @@ async function runAction(action) {
             "Stealth module disabled (persistent)", "Failed to disable the stealth module");
         } else {
           reportResult(
-            await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled`),
+            await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err`),
             "Stealth module enabled (persistent)", "Failed to enable the stealth module");
         }
+        await loadData();
+        render();
+        break;
+      case "susfs-toggle":
+        if (!data || data.susfs_supported !== 1) { toast("SUSFS not supported"); break; }
+        reportResult(
+          await exec(data.susfs_enabled === 1 ? `/system/bin/touch ${MOD}/susfs_disabled` : `/system/bin/rm -f ${MOD}/susfs_disabled`),
+          data.susfs_enabled === 1 ? "SUSFS module hiding disabled (reboot to apply)" : "SUSFS module hiding enabled (reboot to apply)",
+          "Failed to change SUSFS module hiding");
         await loadData();
         render();
         break;
@@ -574,6 +583,15 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  const actionToggle = event.target instanceof Element ? event.target.closest("[data-action-toggle]") : null;
+  if (actionToggle) {
+    if (busy) {
+      actionToggle.checked = !actionToggle.checked;
+      return;
+    }
+    await runAction(actionToggle.dataset.actionToggle);
+    return;
+  }
   const modInput = event.target instanceof Element ? event.target.closest("[data-mod-toggle]") : null;
   if (modInput) {
     const id = modInput.dataset.modToggle;

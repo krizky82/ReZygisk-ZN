@@ -16,8 +16,13 @@ if [ "$BOOT_ATTEMPTS" -ge 3 ]; then
 fi
 
 # --- kernel stealth module --------------------------------------------------
+/system/bin/rm -f "$MODDIR/.lkm_err" 2>/dev/null || true
 if [ -f "$MODDIR/zn_spoof.ko" ] && [ -x /data/adb/ksu/bin/ksud ]; then
-  [ ! -f "$MODDIR/stealth_disabled" ] && /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>/dev/null || true
+  if [ ! -f "$MODDIR/stealth_disabled" ]; then
+    LKM_OUT=$(/data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
+      printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
+    }
+  fi
 fi
 # --- SUSFS / KernelSU stealth integration -----------------------------------
 # Hide this module's binaries and tree from untrusted apps, and keep the
@@ -30,7 +35,7 @@ if [ -x /data/adb/ksu/bin/ksud ]; then
 elif [ -x /data/adb/ksu/bin/ksu_susfs ]; then
   SUSFS_BIN=/data/adb/ksu/bin/ksu_susfs
 fi
-if [ -n "$SUSFS_BIN" ]; then
+if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ]; then
   for lib in lib64/libzygisk.so lib64/libzygisk_zn.so bin/zygisk-ptrace64 bin/zygiskd64; do
     if [ -f "$MODDIR/$lib" ]; then
       "$SUSFS_BIN" $SUSFS_SUB add_sus_map "$MODDIR/$lib" 2>/dev/null || true

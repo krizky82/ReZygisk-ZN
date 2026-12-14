@@ -53,7 +53,17 @@ def patch_customize(text: str) -> str:
     lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"
     assert lib_line in text, "customize.sh: arm64 libzygisk extraction not found"
     zn_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk_zn.so' \"$MODPATH/lib64\" true\n"
-    lkm_line = "    extract \"$ZIPFILE\" 'zn_spoof.ko' \"$MODPATH\" true\n"
+    lkm_line = (
+        "    extract \"$ZIPFILE\" 'zn_spoof.ko' \"$MODPATH\" true\n"
+        "    KREL=$(uname -r 2>/dev/null)\n"
+        "    LKM_VER=$(grep -ao 'vermagic=[^ ]*' \"$MODPATH/zn_spoof.ko\" 2>/dev/null | head -n 1 | cut -d= -f2-)\n"
+        "    if [ -n \"$LKM_VER\" ] && [ -n \"$KREL\" ] && [ \"$LKM_VER\" != \"$KREL\" ]; then\n"
+        "      ui_print \"! Warning: zn_spoof.ko vermagic ($LKM_VER) differs from running kernel ($KREL)\"\n"
+        "    fi\n"
+        "    if [ -r /proc/kallsyms ] && ! grep -qE ' (proc_tgid_io_accounting|do_io_accounting)$' /proc/kallsyms 2>/dev/null; then\n"
+        "      ui_print \"! Warning: kernel io accounting symbol not found in kallsyms; zn_spoof.ko may not load\"\n"
+        "    fi\n"
+    )
     return text.replace(lib_line, lib_line + zn_line + lkm_line, 1)
 
 

@@ -364,6 +364,8 @@ button { font: inherit; color: inherit; }
 .switch input:checked + .track { background: var(--primary); }
 .switch input:checked + .track::after { transform: translateX(19px); }
 .switch input:focus-visible + .track { outline: 2px solid var(--primary); outline-offset: 2px; }
+.switch input:disabled { cursor: not-allowed; }
+.row.disabled { opacity: 0.45; pointer-events: none; }
 
 .empty {
   padding: 26px 8px;
