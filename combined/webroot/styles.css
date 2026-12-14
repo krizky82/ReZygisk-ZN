@@ -71,7 +71,7 @@ button { font: inherit; color: inherit; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(18px + max(env(safe-area-inset-top, 0px), var(--window-inset-top, 0px))) 20px 14px;
+  padding: calc(6px + max(env(safe-area-inset-top, 0px), var(--window-inset-top, 0px))) 20px 10px;
   background: var(--bg);
 }
 
@@ -413,4 +413,13 @@ button { font: inherit; color: inherit; }
   .row .body { flex: 1 1 140px; }
   .row .badge, .row .switch { margin-left: auto; }
   .glyph { width: 34px; height: 34px; }
+}
+
+/* toggle alignment: switch always pinned right, centred on the row, never wrapped alone */
+.row .switch { margin-left: auto; align-self: center; }
+.row .badge + .switch { margin-left: 0; }
+.row .badge { align-self: center; }
+@media (max-width: 400px) {
+  .row { flex-wrap: nowrap; }
+  .row .body { flex: 1 1 0; }
 }
