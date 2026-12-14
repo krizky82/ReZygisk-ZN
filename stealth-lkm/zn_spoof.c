@@ -86,11 +86,11 @@ static int io_return(struct kretprobe_instance *ri, struct pt_regs *regs) {
 
 static struct kretprobe io_kretprobes[] = {
   { .kp.symbol_name = "proc_tgid_io_accounting", .entry_handler = io_entry_proc,
-    .handler = io_return, .data_size = sizeof(struct io_args) },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
   { .kp.symbol_name = "proc_tid_io_accounting", .entry_handler = io_entry_proc,
-    .handler = io_return, .data_size = sizeof(struct io_args) },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
   { .kp.symbol_name = "do_io_accounting", .entry_handler = io_entry_do,
-    .handler = io_return, .data_size = sizeof(struct io_args) },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
 };
 
 static bool probe_registered[ARRAY_SIZE(io_kretprobes)];

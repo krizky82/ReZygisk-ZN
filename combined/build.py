@@ -75,7 +75,7 @@ def patch_post_fs_data(text: str) -> str:
     assert old_tmp in text, "post-fs-data.sh: TMP_PATH line not found"
     text = text.replace(old_tmp, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
     old_chcon = "  chcon u:object_r:system_file:s0 $1\n"
-    return text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n", 1)
+    return text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n")
 
 
 def patch_service(text: str) -> str:

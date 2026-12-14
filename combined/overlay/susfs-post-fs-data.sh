@@ -46,7 +46,7 @@ if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ]; then
   "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
   "$SUSFS_BIN" $SUSFS_SUB enable_avc_log_spoofing 1 2>/dev/null || true
 fi
-if [ -x /data/adb/ksu/bin/ksud ]; then
+if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ]; then
   /data/adb/ksu/bin/ksud feature set selinux_hide 1 2>/dev/null || true
   /data/adb/ksu/bin/ksud feature set kernel_umount 1 2>/dev/null || true
   /data/adb/ksu/bin/ksud feature set sulog 0 2>/dev/null || true
