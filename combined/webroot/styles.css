@@ -423,3 +423,6 @@ button { font: inherit; color: inherit; }
   .row { flex-wrap: nowrap; }
   .row .body { flex: 1 1 0; }
 }
+
+/* ok chips in cards: same green pill as the companion badge */
+.card .chip.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
