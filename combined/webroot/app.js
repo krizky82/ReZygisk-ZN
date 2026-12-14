@@ -35,21 +35,38 @@ window.errcb = () => {};
 window.addEventListener("error", (event) => logError(`${event.message} | ${event.error?.stack || ""}`));
 window.addEventListener("unhandledrejection", (event) => logError(`${event.reason?.message || event.reason} | ${event.reason?.stack || ""}`));
 
-function exec(command) {
+const EXEC_TIMEOUT_MS = 20000;
+
+function exec(command, timeoutMs = EXEC_TIMEOUT_MS) {
   if (typeof ksu === "undefined") {
     return Promise.resolve({ errno: 0, stdout: mock(command), stderr: "" });
   }
   return new Promise((resolve) => {
     const cb = `cb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      // Keep a no-op so a late callback from KernelSU does not throw.
+      window[cb] = () => { delete window[cb]; };
+      resolve({ errno: -2, stdout: "", stderr: "timed out" });
+    }, timeoutMs);
     window[cb] = (errno, stdout, stderr) => {
       delete window[cb];
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       resolve({ errno, stdout, stderr });
     };
     try {
       ksu.exec(command, "{}", cb);
     } catch (error) {
       delete window[cb];
-      resolve({ errno: -1, stdout: "", stderr: String(error) });
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ errno: -1, stdout: "", stderr: String(error) });
+      }
     }
   });
 }
@@ -312,9 +329,13 @@ function renderLogs() {
   return pageNode;
 }
 
+let logReq = 0;
+
 async function loadLogs() {
   const filter = LOG_FILTERS.includes(logFilter) ? logFilter : "all";
+  const token = ++logReq;
   const result = await exec(`/system/bin/sh ${LOGS} ${filter}`);
+  if (token !== logReq) return; // a newer request superseded this one
   logText = result.errno === 0 ? String(result.stdout || "").trim() : `Failed to read logs (${result.errno}) ${result.stderr || ""}`;
   logLoaded = true;
 }
@@ -411,6 +432,11 @@ function toast(message) {
   setTimeout(() => node.remove(), 2200);
 }
 
+function reportResult(result, okMessage, failMessage) {
+  if (result.errno === 0) toast(okMessage);
+  else toast(`${failMessage} (${result.errno === -2 ? "timed out" : `exit ${result.errno}`})`);
+}
+
 async function runAction(action) {
   if (busy) return;
   busy = true;
@@ -423,34 +449,34 @@ async function runAction(action) {
         render();
         break;
       case "monitor-start":
-        await exec(`${MOD}/bin/zygisk-ptrace64 ctl start`);
-        toast("Monitor start requested");
+        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl start`), "Monitor start requested", "Monitor start failed");
         break;
       case "monitor-pause":
-        await exec(`${MOD}/bin/zygisk-ptrace64 ctl stop`);
-        toast("Monitor paused");
+        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl stop`), "Monitor paused", "Monitor pause failed");
         break;
       case "monitor-exit":
-        await exec(`${MOD}/bin/zygisk-ptrace64 ctl exit`);
-        toast("Monitor exiting");
+        reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl exit`), "Monitor exiting", "Monitor exit failed");
         break;
       case "logs-reload":
         await loadLogs();
         render();
         break;
       case "zn-toggle":
-        await exec(data?.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`);
-        toast("ZN loader flag changed");
+        reportResult(
+          await exec(data?.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`),
+          "ZN loader flag changed", "Failed to change the ZN loader flag");
         await loadData();
         render();
         break;
       case "lkm-toggle":
         if (data?.lkm_enabled === 1) {
-          await exec(`/system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/touch ${MOD}/stealth_disabled`);
-          toast("Stealth module disabled (persistent)");
+          reportResult(
+            await exec(`/system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/touch ${MOD}/stealth_disabled`),
+            "Stealth module disabled (persistent)", "Failed to disable the stealth module");
         } else {
-          await exec(`/system/bin/rm -f ${MOD}/stealth_disabled; /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko`);
-          toast("Stealth module enabled (persistent)");
+          reportResult(
+            await exec(`/system/bin/rm -f ${MOD}/stealth_disabled; /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko`),
+            "Stealth module enabled (persistent)", "Failed to enable the stealth module");
         }
         await loadData();
         render();
@@ -471,6 +497,8 @@ document.addEventListener("click", (event) => {
   const filter = (event.target instanceof Element ? event.target : document.body).closest("[data-log-filter]");
   if (filter) {
     logFilter = filter.dataset.logFilter;
+    logLoaded = false;
+    render();
     loadLogs().then(render);
     return;
   }

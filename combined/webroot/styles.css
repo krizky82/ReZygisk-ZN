@@ -406,3 +406,11 @@ button { font: inherit; color: inherit; }
 .card .chip.warn { color: var(--warn); }
 .card .chip.bad { color: var(--bad); }
 .card .chips { margin-top: 12px; }
+
+/* 360px-class screens: let the row wrap so the badge and switch never squeeze the title. */
+@media (max-width: 400px) {
+  .row { flex-wrap: wrap; row-gap: 8px; }
+  .row .body { flex: 1 1 140px; }
+  .row .badge, .row .switch { margin-left: auto; }
+  .glyph { width: 34px; height: 34px; }
+}
