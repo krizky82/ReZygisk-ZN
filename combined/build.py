@@ -68,6 +68,12 @@ def patch_post_fs_data(text: str) -> str:
     return text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n", 1)
 
 
+def patch_service(text: str) -> str:
+    needle = "MODDIR=${0%/*}\n"
+    assert needle in text, "service.sh: MODDIR line not found"
+    return text.replace(needle, needle + (OVERLAY / "bootguard-service.sh").read_text(), 1)
+
+
 def patch_rezygisk_sh(text: str) -> str:
     # Runs from post-fs-data.d under `set -e`: a wrong MODDIR aborts boot-time startup.
     old = "MODDIR=/data/adb/modules/rezygisk\n"
@@ -88,6 +94,7 @@ PATCHERS = {
     "module.prop": patch_prop,
     "customize.sh": patch_customize,
     "post-fs-data.sh": patch_post_fs_data,
+    "service.sh": patch_service,
 }
 
 

@@ -3,8 +3,8 @@ const STATUS = `${MOD}/webroot/zn_status.sh`;
 const DIAG = `${MOD}/webroot/zn_diag.sh`;
 const LS = {
   ui: "/ReZygisk/ui_mode",
+  dark: "/ReZygisk/dark_mode",
   fullscreen: "/ReZygisk/fullscreen",
-  font: "/ReZygisk/system_font",
 };
 
 const pages = ["home", "modules", "actions", "logs", "settings"];
@@ -84,13 +84,16 @@ function mock(command) {
       susfs_supported: 1,
       susfs: "v1.5.7",
       flag: 0,
+      skip_hyos: 0,
+      auto_safe_mode: 0,
     });
   }
   if (command.includes("zn_diag.sh")) {
     return JSON.stringify({
       procs: [{ pid: 2297, name: "./bin/zygiskd64", rss_kb: 2476 }],
       hooks: { broker: 1, fork: 1, setcontext: 1, setname: 1, skipped: 0 },
-      counters: { direct: 3, failed: 0, rejects: 0, warns: 0, errors: 0 },
+      counters: { direct: 3, failed: 0, rejects: 0, respawns: 0, busy_retries: 0, warns: 0, errors: 0 },
+      health: { traced: 0, lingering_tracer: 0, zn_companion: 1, lkm: 1 },
       uptime: 3700,
     });
   }
@@ -104,10 +107,15 @@ function setLS(key, value) {
   try { localStorage.setItem(key, value); } catch {}
 }
 
+function isDarkMode() {
+  const sysDark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches;
+  return getLS(LS.dark, sysDark ? "true" : "false") === "true";
+}
+
 function applyTheme() {
   const ui = getLS(LS.ui, "material");
   document.documentElement.dataset.ui = ui === "miuix" ? "miuix" : "material";
-  document.documentElement.dataset.font = getLS(LS.font, "false") === "true" ? "system" : "default";
+  document.documentElement.dataset.scheme = isDarkMode() ? "dark" : "light";
   if (typeof ksu !== "undefined" && typeof ksu.fullScreen === "function") {
     try { ksu.fullScreen(getLS(LS.fullscreen, "true") !== "false"); } catch (_) { /* optional API */ }
   }
@@ -200,6 +208,7 @@ function renderHome() {
   else if (data?.susfs === "tool unavailable") chips.append(chip("SUSFS tool unavailable", "warn"));
   else if (data?.susfs_supported === 1) chips.append(chip(`SUSFS ${data?.susfs || ""}`.trim(), "ok"));
   else chips.append(chip("SUSFS unsupported", "warn"));
+  if (data?.auto_safe_mode === 1) chips.append(chip("Auto safe mode", "bad"));
   hero.append(chips);
   pageNode.append(hero);
 
@@ -235,9 +244,28 @@ function renderDiagnostics() {
   diagCard.append(chips);
 
   const c = diag.counters || {};
-  diagCard.append(row("⇄", "Companion connects", `${c.direct ?? 0} ok · ${c.failed ?? 0} failed · ${c.rejects ?? 0} rejected`));
+  const extra = (c.respawns || c.busy_retries) ? ` · ${c.respawns ?? 0} respawns · ${c.busy_retries ?? 0} retries` : "";
+  diagCard.append(row("⇄", "Companion connects", `${c.direct ?? 0} ok · ${c.failed ?? 0} failed · ${c.rejects ?? 0} rejected${extra}`));
   diagCard.append(row("!", "Daemon log", `${c.warns ?? 0} warnings · ${c.errors ?? 0} errors this boot`));
   diagCard.append(row("◷", "Uptime", fmtUptime(diag.uptime)));
+
+  if (diag.health) {
+    const h = diag.health;
+    const issues = [];
+    if (h.traced > 0) issues.push(`${h.traced} traced spawner(s)`);
+    if (h.lingering_tracer > 0) issues.push(`${h.lingering_tracer} lingering trace-zn`);
+    if (h.zn_companion !== 1) issues.push("zn-companion down");
+    if (h.lkm !== 1 && data?.lkm_enabled === 1) issues.push("zn_spoof LKM missing");
+    const ok = issues.length === 0;
+    const detail = ok
+      ? `0 traced · 0 trace-zn · companion up · LKM ${h.lkm === 1 ? "loaded" : "off"}`
+      : issues.join(" · ");
+    diagCard.append(row(ok ? "✓" : "!", "Health check", detail, ok ? "OK" : "WARN", ok ? "zn" : ""));
+  }
+
+  const healthBtn = el("button", "action", "Run health check");
+  healthBtn.dataset.action = "diag-refresh";
+  diagCard.append(healthBtn);
 
   const procs = Array.isArray(diag.procs) ? diag.procs : [];
   const total = procs.reduce((sum, p) => sum + (Number(p.rss_kb) || 0), 0);
@@ -298,7 +326,9 @@ function renderActions() {
   const znCard = card("Zygisk Next API");
   const toggle = el("button", "action", data?.flag === 1 ? "Enable ZN loader" : "Disable ZN loader");
   toggle.dataset.action = "zn-toggle";
-  znCard.append(toggle);
+  const hyosToggle = el("button", "action", data?.skip_hyos === 1 ? "Restore HyperOS hooks" : "Skip HyperOS hooks");
+  hyosToggle.dataset.action = "hyos-toggle";
+  znCard.append(toggle, hyosToggle);
   pageNode.append(znCard);
 
   const stealthCard = card("Stealth Module", "LKM based stealth module");
@@ -367,8 +397,8 @@ function renderSettings() {
     segment.append(button);
   });
   themeCard.append(segment);
+  themeCard.append(switchRow("Dark theme", "Use dark colors for Material and MIUIX", "dark", isDarkMode()));
   themeCard.append(switchRow("Fullscreen", "Use the whole WebView", "fullscreen", getLS(LS.fullscreen, "true") !== "false"));
-  themeCard.append(switchRow("System font", "Use the Android UI font", "font", getLS(LS.font, "false") === "true"));
   pageNode.append(themeCard);
 
   const about = card("About");
@@ -474,6 +504,28 @@ async function runAction(action) {
           "ZN loader flag changed", "Failed to change the ZN loader flag");
         await loadData();
         render();
+        break;
+      case "hyos-toggle":
+        if (!data) { toast("Status unavailable"); break; }
+        reportResult(
+          await exec(data.skip_hyos === 1 ? `/system/bin/rm -f ${MOD}/skip_hyos ${MOD}/.auto_safe_mode` : `/system/bin/touch ${MOD}/skip_hyos`),
+          data.skip_hyos === 1 ? "HyperOS hooks restored (reboot to apply)" : "HyperOS hooks skipped (reboot to apply)",
+          "Failed to change the HyperOS hook flag");
+        await loadData();
+        await loadDiag();
+        render();
+        break;
+      case "diag-refresh":
+        await loadData();
+        await loadDiag();
+        render();
+        if (!diag || !diag.health) {
+          toast("Diagnostics unavailable");
+        } else {
+          const h = diag.health;
+          const ok = h.traced === 0 && h.lingering_tracer === 0 && h.zn_companion === 1 && (h.lkm === 1 || data?.lkm_enabled !== 1);
+          toast(ok ? "Health check passed" : "Health check found issues");
+        }
         break;
       case "lkm-toggle":
         if (!data) { toast("Status unavailable"); break; }

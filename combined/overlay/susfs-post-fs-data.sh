@@ -1,5 +1,20 @@
 
 
+# --- boot-loop auto-safe-mode guard -----------------------------------------
+# Counts incomplete boots; cleared by service.sh once sys.boot_completed=1.
+# After 3 consecutive incomplete boots, disable HyperOS hooks and LKM stealth.
+BOOT_COUNT_FILE="$MODDIR/.boot_attempts"
+BOOT_ATTEMPTS=0
+if [ -f "$BOOT_COUNT_FILE" ]; then
+  BOOT_ATTEMPTS=$(/system/bin/cat "$BOOT_COUNT_FILE" 2>/dev/null)
+  case "$BOOT_ATTEMPTS" in ''|*[!0-9]*) BOOT_ATTEMPTS=0 ;; esac
+fi
+BOOT_ATTEMPTS=$((BOOT_ATTEMPTS + 1))
+printf '%s\n' "$BOOT_ATTEMPTS" > "$BOOT_COUNT_FILE" 2>/dev/null || true
+if [ "$BOOT_ATTEMPTS" -ge 3 ]; then
+  /system/bin/touch "$MODDIR/skip_hyos" "$MODDIR/stealth_disabled" "$MODDIR/.auto_safe_mode" 2>/dev/null || true
+fi
+
 # --- kernel stealth module --------------------------------------------------
 if [ -f "$MODDIR/zn_spoof.ko" ] && [ -x /data/adb/ksu/bin/ksud ]; then
   [ ! -f "$MODDIR/stealth_disabled" ] && /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>/dev/null || true

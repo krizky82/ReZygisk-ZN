@@ -65,6 +65,12 @@ fi
 flag=0
 if [ -f "$MOD/znnext_disabled" ]; then flag=1; fi
 
-printf '{"state":%s,"version":"%s","kernel":"%s","android":"%s","zn":[%s],"lkm":%s,"lkm_enabled":%s,"susfs_supported":%s,"susfs":"%s","flag":%s}\n' \
+skip_hyos=0
+if [ -f "$MOD/skip_hyos" ]; then skip_hyos=1; fi
+
+auto_safe_mode=0
+if [ -f "$MOD/.auto_safe_mode" ]; then auto_safe_mode=1; fi
+
+printf '{"state":%s,"version":"%s","kernel":"%s","android":"%s","zn":[%s],"lkm":%s,"lkm_enabled":%s,"susfs_supported":%s,"susfs":"%s","flag":%s,"skip_hyos":%s,"auto_safe_mode":%s}\n' \
   "$state" "$(clean "$version")" "$(clean "$kernel")" "$(clean "$android")" \
-  "$zn" "$lkm" "$lkm_enabled" "$susfs_supported" "$(clean "$susfs")" "$flag"
+  "$zn" "$lkm" "$lkm_enabled" "$susfs_supported" "$(clean "$susfs")" "$flag" "$skip_hyos" "$auto_safe_mode"

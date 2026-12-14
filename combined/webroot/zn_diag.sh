@@ -4,6 +4,8 @@ clean() { printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\'; }
 G=/system/bin/grep
 
 procs=''
+lingering_tracer=0
+zn_companion=0
 # One ps call (walking /proc entry by entry takes seconds on a busy device).
 set -f
 PSOUT=$(/system/bin/ps -A -o PID,RSS,ARGS 2>/dev/null | $G -E 'zygisk-ptrace64|zygiskd64' | $G -v ' grep ' | $G -v 'sh -c ')
@@ -18,6 +20,10 @@ for line in $PSOUT; do
 '; continue ;; esac
   case "$rss" in ''|*[!0-9]*) rss=0 ;; esac
   name="$*"
+  case "$name" in
+    *trace-zn*) lingering_tracer=$((lingering_tracer + 1)) ;;
+    *zn-companion*) zn_companion=1 ;;
+  esac
   procs="$procs{\"pid\":$pid,\"name\":\"$(clean "$name")\",\"rss_kb\":$rss},"
   IFS='
 '
@@ -26,11 +32,20 @@ IFS=$OLDIFS
 set +f
 procs=${procs%,}
 
+traced=0
+for p in $(/system/bin/pidof usap64 hyos_spawner 2>/dev/null); do
+  tp=$(/system/bin/awk '/^TracerPid:/{print $2; exit}' "/proc/$p/status" 2>/dev/null)
+  case "$tp" in ''|0) ;; *) traced=$((traced + 1)) ;; esac
+done
+lkm=0
+if $G -q '^zn_spoof ' /proc/modules 2>/dev/null; then lkm=1; fi
+
 LOGDIR=/data/adb/lspd/log
 log=$(/system/bin/ls -t "$LOGDIR"/verbose_*.log 2>/dev/null | /system/bin/head -n 1)
 broker=0; fork=0; setctx=0; inl=0; direct=0; failed=0; rejects=0; warns=0; errs=0
+respawns=0; busy_retries=0
 if [ -n "$log" ]; then
-  # Single pass over the verbose log instead of 9 separate grep scans.
+  # Single pass over the verbose log for HyOS hook state and log warnings/errors.
   stats=$(/system/bin/awk '
     /hyos: companion broker up/ { broker=1 }
     /hyos: PLT hooked fork/ { fork=1 }
@@ -48,8 +63,27 @@ if [ -n "$log" ]; then
     broker=$1; fork=$2; setctx=$3; inl=$4; direct=$5; failed=$6; rejects=$7; warns=$8; errs=$9
   fi
 fi
+
+# Prefer daemon-owned diag.json for companion counters (independent of LSPosed logs).
+DIAG_JSON=/data/adb/rezygisk-zn/diag.json
+if [ -s "$DIAG_JSON" ]; then
+  dstats=$(/system/bin/awk '
+    {
+      if (match($0, /"direct":[0-9]+/)) d = substr($0, RSTART+9, RLENGTH-9)
+      if (match($0, /"failed":[0-9]+/)) f = substr($0, RSTART+9, RLENGTH-9)
+      if (match($0, /"rejects":[0-9]+/)) r = substr($0, RSTART+10, RLENGTH-10)
+      if (match($0, /"respawns":[0-9]+/)) rs = substr($0, RSTART+11, RLENGTH-11)
+      if (match($0, /"busy_retries":[0-9]+/)) br = substr($0, RSTART+15, RLENGTH-15)
+    }
+    END { printf "%d %d %d %d %d\n", d+0, f+0, r+0, rs+0, br+0 }
+  ' "$DIAG_JSON" 2>/dev/null)
+  if [ -n "$dstats" ]; then
+    set -- $dstats
+    direct=$1; failed=$2; rejects=$3; respawns=$4; busy_retries=$5
+  fi
+fi
 skip=0; [ -f /data/adb/modules/rezygisk-zn/skip_hyos ] && skip=1
 up=$(/system/bin/cut -d' ' -f1 /proc/uptime | /system/bin/cut -d. -f1)
 
-printf '{"procs":[%s],"hooks":{"broker":%s,"fork":%s,"setcontext":%s,"setname":%s,"skipped":%s},"counters":{"direct":%s,"failed":%s,"rejects":%s,"warns":%s,"errors":%s},"uptime":%s}\n' \
-  "$procs" "$broker" "$fork" "$setctx" "$inl" "$skip" "${direct:-0}" "${failed:-0}" "${rejects:-0}" "${warns:-0}" "${errs:-0}" "${up:-0}"
+printf '{"procs":[%s],"hooks":{"broker":%s,"fork":%s,"setcontext":%s,"setname":%s,"skipped":%s},"counters":{"direct":%s,"failed":%s,"rejects":%s,"respawns":%s,"busy_retries":%s,"warns":%s,"errors":%s},"health":{"traced":%s,"lingering_tracer":%s,"zn_companion":%s,"lkm":%s},"uptime":%s}\n' \
+  "$procs" "$broker" "$fork" "$setctx" "$inl" "$skip" "${direct:-0}" "${failed:-0}" "${rejects:-0}" "${respawns:-0}" "${busy_retries:-0}" "${warns:-0}" "${errs:-0}" "$traced" "$lingering_tracer" "$zn_companion" "$lkm" "${up:-0}"
