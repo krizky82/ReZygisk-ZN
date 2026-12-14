@@ -47,7 +47,7 @@ susfs=unsupported
 for tool in "$KSUD" "$KSU_SUSFS"; do
   [ -x "$tool" ] || continue
   case "$tool" in
-    */ksud) ver=$("$tool" susfs show version 2>/dev/null | /system/bin/head -1) ;;
+    ksud|*/ksud) ver=$("$tool" susfs show version 2>/dev/null | /system/bin/head -1) ;;
     *) ver=$("$tool" show version 2>/dev/null | /system/bin/head -1) ;;
   esac
   case "$ver" in

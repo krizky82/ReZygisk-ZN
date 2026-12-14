@@ -22,10 +22,19 @@ struct io_args {
   struct task_struct *task;
 };
 
+static const char spoofed_io[] =
+    "rchar: 6\n"
+    "wchar: 6\n"
+    "syscr: 6\n"
+    "syscw: 6\n"
+    "read_bytes: 0\n"
+    "write_bytes: 0\n"
+    "cancelled_write_bytes: 0\n";
+
 static int io_entry_proc(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
 
-  if (!enabled) return 0;
+  if (!READ_ONCE(enabled)) return 1;
 
   args->m = (struct seq_file *)regs->regs[0];
   args->task = (struct task_struct *)regs->regs[3];
@@ -36,7 +45,7 @@ static int io_entry_proc(struct kretprobe_instance *ri, struct pt_regs *regs) {
 static int io_entry_do(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
 
-  if (!enabled) return 0;
+  if (!READ_ONCE(enabled)) return 1;
 
   args->task = (struct task_struct *)regs->regs[0];
   args->m = (struct seq_file *)regs->regs[1];
@@ -48,24 +57,20 @@ static int io_return(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
   struct task_struct *task = args->task;
   struct seq_file *m = args->m;
-  unsigned int uid;
-  int n;
+  unsigned int uid, tgt;
+  const size_t len = sizeof(spoofed_io) - 1;
 
-  if (!enabled || !task || !m || !m->buf || !m->count) return 0;
+  if (!READ_ONCE(enabled) || regs_return_value(regs) != 0) return 0;
+  if (!task || !m || !m->buf || !m->count || seq_has_overflowed(m)) return 0;
 
   uid = from_kuid_munged(&init_user_ns, task_uid(task));
-  if (target_uid != 0 ? uid != target_uid : (uid < 90000 || uid >= 100000)) return 0;
+  tgt = READ_ONCE(target_uid);
+  if (tgt != 0 ? uid != tgt : (uid < 90000 || uid >= 100000)) return 0;
 
-  /* Bound by the allocated size, not the used length (count+1 could overflow by a byte). */
-  n = snprintf(m->buf, m->size,
-               "rchar: 6\n"
-               "wchar: 6\n"
-               "syscr: 6\n"
-               "syscw: 6\n"
-               "read_bytes: 0\n"
-               "write_bytes: 0\n"
-               "cancelled_write_bytes: 0\n");
-  if (n > 0 && (size_t)n < m->size) m->count = n;
+  if (m->size <= len) return 0;
+
+  memcpy(m->buf, spoofed_io, len);
+  m->count = len;
 
   return 0;
 }
@@ -79,22 +84,48 @@ static struct kretprobe io_kretprobes[] = {
     .handler = io_return, .data_size = sizeof(struct io_args) },
 };
 
+static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
+
 static int __init zn_spoof_init(void) {
-  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
+  int registered = 0;
+
+  /* Prefer the non-static proc_* entry points; only fall back to static do_io_accounting if both fail. */
+  for (size_t i = 0; i < 2; i++) {
     int ret = register_kretprobe(&io_kretprobes[i]);
-    if (ret < 0)
+    if (ret == 0) {
+      probe_registered[i] = true;
+      registered++;
+    } else {
       pr_alert("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
                io_kretprobes[i].kp.symbol_name, ret);
+    }
   }
 
-  pr_alert("%s: loaded\n", LOG_TAG);
+  if (registered == 0) {
+    int ret = register_kretprobe(&io_kretprobes[2]);
+    if (ret == 0) {
+      probe_registered[2] = true;
+      registered++;
+    } else {
+      pr_alert("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
+               io_kretprobes[2].kp.symbol_name, ret);
+    }
+  }
+
+  if (registered == 0) return -ENOENT;
+
+  pr_alert("%s: loaded (%d probes)\n", LOG_TAG, registered);
 
   return 0;
 }
 
 static void __exit zn_spoof_exit(void) {
-  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++)
-    unregister_kretprobe(&io_kretprobes[i]);
+  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
+    if (probe_registered[i]) {
+      unregister_kretprobe(&io_kretprobes[i]);
+      probe_registered[i] = false;
+    }
+  }
 
   pr_alert("%s: unloaded\n", LOG_TAG);
 }

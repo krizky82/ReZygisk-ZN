@@ -27,7 +27,7 @@ function logError(message) {
   const safe = String(message).replace(/[^A-Za-z0-9 _.,:|()\/\-]/g, "_").slice(0, 400);
   if (typeof ksu !== "undefined") {
     try {
-      ksu.exec(`echo "${safe}" > /data/adb/modules/rezygisk-zn/webui_error.log`, "{}", "errcb");
+      ksu.exec(`printf '%s\\n' "${safe}" >> /data/adb/modules/rezygisk-zn/webui_error.log`, "{}", "errcb");
     } catch (_) { /* nothing more we can do */ }
   }
 }
@@ -169,7 +169,7 @@ function statusInfo() {
   const monitor = s.monitor?.state;
   const znCount = data?.zn?.length || 0;
   const running = monitor === "0";
-  const zygotes = [z64, z32].filter((v) => v !== undefined);
+  const zygotes = [z64, z32].filter((v) => typeof v === "number");
   const injected = zygotes.filter((v) => v === 1).length;
   if (running && zygotes.length && injected === zygotes.length) {
     return { title: "Active", detail: `Zygisk and ZN loader are running · ${znCount} ZN module(s)`, cls: "ok" };
@@ -450,32 +450,40 @@ async function runAction(action) {
         break;
       case "monitor-start":
         reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl start`), "Monitor start requested", "Monitor start failed");
+        await loadData();
+        render();
         break;
       case "monitor-pause":
         reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl stop`), "Monitor paused", "Monitor pause failed");
+        await loadData();
+        render();
         break;
       case "monitor-exit":
         reportResult(await exec(`${MOD}/bin/zygisk-ptrace64 ctl exit`), "Monitor exiting", "Monitor exit failed");
+        await loadData();
+        render();
         break;
       case "logs-reload":
         await loadLogs();
         render();
         break;
       case "zn-toggle":
+        if (!data) { toast("Status unavailable"); break; }
         reportResult(
-          await exec(data?.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`),
+          await exec(data.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`),
           "ZN loader flag changed", "Failed to change the ZN loader flag");
         await loadData();
         render();
         break;
       case "lkm-toggle":
-        if (data?.lkm_enabled === 1) {
+        if (!data) { toast("Status unavailable"); break; }
+        if (data.lkm_enabled === 1) {
           reportResult(
-            await exec(`/system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/touch ${MOD}/stealth_disabled`),
+            await exec(`(! /system/bin/grep -q '^zn_spoof ' /proc/modules || /system/bin/rmmod zn_spoof) && /system/bin/touch ${MOD}/stealth_disabled`),
             "Stealth module disabled (persistent)", "Failed to disable the stealth module");
         } else {
           reportResult(
-            await exec(`/system/bin/rm -f ${MOD}/stealth_disabled; /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko`),
+            await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled`),
             "Stealth module enabled (persistent)", "Failed to enable the stealth module");
         }
         await loadData();

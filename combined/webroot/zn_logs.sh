@@ -10,8 +10,8 @@ G=/system/bin/grep
 LOGDIR=/data/adb/lspd/log
 {
   # LSPosed persists the zygisk lines across logcat rollover; use the newest files first.
-  for f in $(/system/bin/ls -t "$LOGDIR"/verbose_*.log 2>/dev/null | /system/bin/head -n 2 | /system/bin/tac); do
-    $G -aE "$PAT" "$f"
+  /system/bin/ls -t "$LOGDIR"/verbose_*.log 2>/dev/null | /system/bin/head -n 2 | /system/bin/tac | while IFS= read -r f; do
+    [ -f "$f" ] && $G -aE "$PAT" "$f"
   done
   /system/bin/logcat -d -v threadtime -t 4000 2>/dev/null | $G -aE "$PAT"
 } | /system/bin/tail -n 250

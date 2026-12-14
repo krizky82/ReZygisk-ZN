@@ -5,7 +5,8 @@ G=/system/bin/grep
 
 procs=''
 # One ps call (walking /proc entry by entry takes seconds on a busy device).
-PSOUT=$(/system/bin/ps -A -o PID,RSS,ARGS 2>/dev/null | $G -E 'zygisk-ptrace64|zygiskd64' | $G -v ' grep ')
+set -f
+PSOUT=$(/system/bin/ps -A -o PID,RSS,ARGS 2>/dev/null | $G -E 'zygisk-ptrace64|zygiskd64' | $G -v ' grep ' | $G -v 'sh -c ')
 OLDIFS=$IFS
 IFS='
 '
@@ -13,12 +14,16 @@ for line in $PSOUT; do
   IFS=$OLDIFS
   set -- $line
   pid=$1; rss=$2; shift 2
+  case "$pid" in ''|*[!0-9]*) IFS='
+'; continue ;; esac
+  case "$rss" in ''|*[!0-9]*) rss=0 ;; esac
   name="$*"
-  procs="$procs{\"pid\":${pid:-0},\"name\":\"$(clean "$name")\",\"rss_kb\":${rss:-0}},"
+  procs="$procs{\"pid\":$pid,\"name\":\"$(clean "$name")\",\"rss_kb\":$rss},"
   IFS='
 '
 done
 IFS=$OLDIFS
+set +f
 procs=${procs%,}
 
 LOGDIR=/data/adb/lspd/log

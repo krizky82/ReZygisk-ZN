@@ -59,10 +59,11 @@ def patch_post_fs_data(text: str) -> str:
     needle = "MODDIR=${0%/*}\n"
     assert needle in text, "post-fs-data.sh: MODDIR line not found"
     text = text.replace(needle, needle + (OVERLAY / "susfs-post-fs-data.sh").read_text(), 1)
-    text = text.replace("export TMP_PATH=/data/adb/rezygisk\n",
-                        "export TMP_PATH=/data/adb/rezygisk-zn\n")
-    return text.replace("  chcon u:object_r:system_file:s0 $1\n",
-                        "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n")
+    old_tmp = "export TMP_PATH=/data/adb/rezygisk\n"
+    assert old_tmp in text, "post-fs-data.sh: TMP_PATH line not found"
+    text = text.replace(old_tmp, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
+    old_chcon = "  chcon u:object_r:system_file:s0 $1\n"
+    return text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n", 1)
 
 
 def patch_rezygisk_sh(text: str) -> str:
@@ -75,7 +76,8 @@ def patch_rezygisk_sh(text: str) -> str:
 def patch_uninstall(text: str) -> str:
     old = "export TMP_PATH=/data/adb/rezygisk\n"
     assert old in text, "uninstall.sh: TMP_PATH line not found"
-    return text.replace(old, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
+    text = text.replace(old, "export TMP_PATH=/data/adb/rezygisk-zn\n/system/bin/rmmod zn_spoof 2>/dev/null || true\n", 1)
+    return text
 
 
 PATCHERS = {
@@ -88,7 +90,11 @@ PATCHERS = {
 
 
 def is_aarch64_elf(data: bytes) -> bool:
-    return len(data) >= 20 and data[:4] == b"\x7fELF" and data[18] == 183
+    return (
+        len(data) >= 20
+        and data[:6] == b"\x7fELF\x02\x01"
+        and int.from_bytes(data[18:20], "little") == 183
+    )
 
 
 def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lkm_path: str, out_path: str) -> None:
@@ -115,78 +121,85 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
     if not is_aarch64_elf(lkm_bytes):
         sys.exit("zn_spoof.ko must be an aarch64 ELF")
 
-    with zipfile.ZipFile(rz_path) as rz, zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as out:
-        entries = {i.filename: i for i in rz.infolist()}
-        assert entries.get("module.prop") and b"id=rezygisk" in rz.read("module.prop"), "not a ReZygisk release"
+    tmp_out = f"{out_path}.tmp"
+    try:
+        with zipfile.ZipFile(rz_path) as rz, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as out:
+            entries = {i.filename: i for i in rz.infolist()}
+            assert entries.get("module.prop") and b"id=rezygisk" in rz.read("module.prop"), "not a ReZygisk release"
 
-        written = {}
-        for name, info in entries.items():
-            base = name[:-7] if name.endswith(".sha256") else name
-            if base.startswith("webroot/"):
-                continue
-            if DROPPED.match(base) or (name.endswith(".sha256") and base in PATCHERS):
-                continue
+            written = {}
+            for name, info in entries.items():
+                base = name[:-7] if name.endswith(".sha256") else name
+                if base.startswith("webroot/"):
+                    continue
+                if DROPPED.match(base) or (name.endswith(".sha256") and base in PATCHERS):
+                    continue
 
-            data = rz.read(name)
-            if name in PATCHERS:
-                data = PATCHERS[name](data.decode()).encode()
+                data = rz.read(name)
+                if name in PATCHERS:
+                    data = PATCHERS[name](data.decode()).encode()
+                    written[name + ".sha256"] = sha(data)
+                written[name] = data
+
+            loader_name = "lib/arm64-v8a/libzygisk_zn.so"
+            written[loader_name] = loader_bytes
+            written[loader_name + ".sha256"] = sha(loader_bytes)
+
+            ptracer_name = "lib/arm64-v8a/libzygisk_ptrace.so"
+            assert ptracer_name in entries, "ReZygisk release has no arm64 ptracer"
+            written[ptracer_name] = ptracer_bytes
+            written[ptracer_name + ".sha256"] = sha(ptracer_bytes)
+
+            # The upstream release's arm64 libzygisk.so hardcodes /data/adb/rezygisk, but
+            # our daemon/ptracer/loader use the rebranded /data/adb/rezygisk-zn. Zygote must
+            # run OUR rebuilt libzygisk.so or it talks to a stale socket (EACCES).
+            zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
+            if zygisk_so:
+                zb = Path(zygisk_so).read_bytes()
+                if not is_aarch64_elf(zb):
+                    sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
+                if REBRAND_MARK not in zb:
+                    sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
+                written["lib/arm64-v8a/libzygisk.so"] = zb
+                written["lib/arm64-v8a/libzygisk.so.sha256"] = sha(zb)
+            elif REBRAND_MARK not in rz.read("lib/arm64-v8a/libzygisk.so"):
+                sys.exit("the release's libzygisk.so hardcodes /data/adb/rezygisk (zygote would hit a stale "
+                         "socket): set ZYGISK_SO_ARM64 to your rebuilt arm64 libzygisk.so")
+
+            daemon_name = "bin/arm64-v8a/zygiskd"
+            assert daemon_name in entries, "ReZygisk release has no arm64 zygiskd"
+            written[daemon_name] = daemon_bytes
+            written[daemon_name + ".sha256"] = sha(daemon_bytes)
+
+            lkm_name = "zn_spoof.ko"
+            written[lkm_name] = lkm_bytes
+            written[lkm_name + ".sha256"] = sha(lkm_bytes)
+
+            written["webroot/"] = b""
+            for source in sorted(WEBROOT.rglob("*")):
+                if source.is_dir() or source.name.endswith(".sha256"):
+                    continue
+                rel = source.relative_to(WEBROOT).as_posix()
+                name = f"webroot/{rel}"
+                data = source.read_bytes() if source.is_file() else b""
+                written[name] = data
                 written[name + ".sha256"] = sha(data)
-            written[name] = data
 
-        loader_name = "lib/arm64-v8a/libzygisk_zn.so"
-        written[loader_name] = loader_bytes
-        written[loader_name + ".sha256"] = sha(loader_bytes)
-
-        ptracer_name = "lib/arm64-v8a/libzygisk_ptrace.so"
-        assert ptracer_name in entries, "ReZygisk release has no arm64 ptracer"
-        written[ptracer_name] = ptracer_bytes
-        written[ptracer_name + ".sha256"] = sha(ptracer_bytes)
-
-        # The upstream release's arm64 libzygisk.so hardcodes /data/adb/rezygisk, but
-        # our daemon/ptracer/loader use the rebranded /data/adb/rezygisk-zn. Zygote must
-        # run OUR rebuilt libzygisk.so or it talks to a stale socket (EACCES).
-        zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
-        if zygisk_so:
-            zb = Path(zygisk_so).read_bytes()
-            if not is_aarch64_elf(zb):
-                sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
-            if REBRAND_MARK not in zb:
-                sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
-            written["lib/arm64-v8a/libzygisk.so"] = zb
-            written["lib/arm64-v8a/libzygisk.so.sha256"] = sha(zb)
-        elif REBRAND_MARK not in rz.read("lib/arm64-v8a/libzygisk.so"):
-            sys.exit("the release's libzygisk.so hardcodes /data/adb/rezygisk (zygote would hit a stale "
-                     "socket): set ZYGISK_SO_ARM64 to your rebuilt arm64 libzygisk.so")
-
-        daemon_name = "bin/arm64-v8a/zygiskd"
-        assert daemon_name in entries, "ReZygisk release has no arm64 zygiskd"
-        written[daemon_name] = daemon_bytes
-        written[daemon_name + ".sha256"] = sha(daemon_bytes)
-
-        lkm_name = "zn_spoof.ko"
-        written[lkm_name] = lkm_bytes
-        written[lkm_name + ".sha256"] = sha(lkm_bytes)
-
-        written["webroot/"] = b""
-        for source in sorted(WEBROOT.rglob("*")):
-            if source.is_dir():
-                continue
-            rel = source.relative_to(WEBROOT).as_posix()
-            name = f"webroot/{rel}"
-            data = source.read_bytes() if source.is_file() else b""
-            written[name] = data
-            written[name + ".sha256"] = sha(data)
-
-        for name, data in written.items():
-            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            info.create_system = 3
-            if name.endswith("/"):
-                info.external_attr = (0o40775 << 16) | 0x10
-            else:
-                src = entries.get(name)
-                info.external_attr = src.external_attr if src else (0o100644 << 16)
-            info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
-            out.writestr(info, data)
+            for name, data in written.items():
+                info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+                info.create_system = 3
+                if name.endswith("/"):
+                    info.external_attr = (0o40775 << 16) | 0x10
+                else:
+                    src = entries.get(name)
+                    info.external_attr = src.external_attr if src else (0o100644 << 16)
+                info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
+                out.writestr(info, data)
+        os.replace(tmp_out, out_path)
+    except BaseException:
+        if os.path.exists(tmp_out):
+            os.unlink(tmp_out)
+        raise
 
     print(f"wrote {out_path}")
 
