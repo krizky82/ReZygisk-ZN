@@ -1,6 +1,7 @@
 
 # --- boot-loop guard reset --------------------------------------------------
 # Clear the incomplete-boot counter once Android reaches sys.boot_completed=1.
+if [ -n "$MODDIR" ] && [ -d "$MODDIR" ]; then
 (
   i=0
   while [ "$i" -lt 120 ]; do
@@ -12,4 +13,5 @@
     i=$((i + 1))
   done
 ) &
+fi
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 # --- boot-loop auto-safe-mode guard -----------------------------------------
 # Counts incomplete boots; cleared by service.sh once sys.boot_completed=1.
 # After 3 consecutive incomplete boots, disable HyperOS hooks and LKM stealth.
+if [ -n "$MODDIR" ] && [ -d "$MODDIR" ]; then
 BOOT_COUNT_FILE="$MODDIR/.boot_attempts"
 BOOT_ATTEMPTS=0
 if [ -f "$BOOT_COUNT_FILE" ]; then
@@ -50,5 +51,6 @@ if [ -x /data/adb/ksu/bin/ksud ]; then
   /data/adb/ksu/bin/ksud feature set kernel_umount 1 2>/dev/null || true
   /data/adb/ksu/bin/ksud feature set sulog 0 2>/dev/null || true
   /data/adb/ksu/bin/ksud feature set adb_root 0 2>/dev/null || true
+fi
 fi
 # ---------------------------------------------------------------------------
