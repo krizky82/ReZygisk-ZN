@@ -58,7 +58,7 @@ html, body {
 }
 
 body {
-  padding-bottom: calc(88px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
+  padding-bottom: calc(98px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
   min-height: 100vh;
 }
 
@@ -342,7 +342,7 @@ button { font: inherit; color: inherit; }
   z-index: 20;
   left: 12px;
   right: 12px;
-  bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
+  bottom: calc(22px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   padding: 6px;
@@ -368,7 +368,7 @@ button { font: inherit; color: inherit; }
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(96px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
+  bottom: calc(106px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px)));
   transform: translateX(-50%);
   z-index: 40;
   max-width: 86vw;
