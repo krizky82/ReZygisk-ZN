@@ -696,3 +696,8 @@ bootfix22: (daemon) a dead ZN companion is respawned on the next connect (librar
 
 ## bootfix24
 - Rust port step 6: RegisterZnChannel and RequestZnCompanionConnect handled in zygiskd-rs (zn_handlers.rs); C keeps spawn/respawn via callback. Needs reboot test: LSPosed loads, app-child companion connect (broker) still works.
+
+## bootfix25 (audit + perf + Rust port steps 7-9)
+- Full audit + independent Claude Sonnet recheck: fixed stealth-lkm kretprobe rmmod NULL-deref panic & uninitialized ri->data UAF; fixed registry ring eviction, zn_handlers SO_SNDTIMEO-before-connect, MSG_CMSG_CLOEXEC, ptracer lingering trace-zn detach, monitor.c waitpid(-1)/strcat/single-datagram framing, hyos_runtime broker sweep/release/atfork, inject_zn ~1u/write_proc/SYS_mmap/leaks, elf_util stripped prefix symbolLookup (.dynsym fallback), and WebUI/build.py hardening.
+- Perf & size: entry-side LKM UID filter, stripped zn_spoof.ko (268 KB -> 27 KB), arm64-only zip (644 KB -> ~319 KB), single-pass awk in zn_diag.sh, async legacy companion spawn, sockcreate fast-path + label cache, reused maps in inject_zn.c.
+- Rust port steps 7-9: mountinfo/umount_root (mountinfo.rs), full ZN companion lifecycle/respawn (companions.rs + zn_handlers.rs, StartZnCompanion tightened to root or registered ZN target), and legacy module list + companion handlers (modules.rs). 31 unit tests passing.
