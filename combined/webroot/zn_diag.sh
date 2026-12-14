@@ -30,15 +30,23 @@ LOGDIR=/data/adb/lspd/log
 log=$(/system/bin/ls -t "$LOGDIR"/verbose_*.log 2>/dev/null | /system/bin/head -n 1)
 broker=0; fork=0; setctx=0; inl=0; direct=0; failed=0; rejects=0; warns=0; errs=0
 if [ -n "$log" ]; then
-  $G -aq 'hyos: companion broker up' "$log" && broker=1
-  $G -aq 'hyos: PLT hooked fork' "$log" && fork=1
-  $G -aq 'hyos: PLT hooked selinux_android_setcontext' "$log" && setctx=1
-  $G -aq 'hyos: inline hooked pthread_setname_np' "$log" && inl=1
-  direct=$($G -ac "direct companion '.*' -> fd=[0-9]" "$log")
-  failed=$($G -ac 'Failed to connect HyperOS' "$log")
-  rejects=$($G -ac 'app-connect rejected' "$log")
-  warns=$($G -aEc '\] W/zygisk|\] W/zygiskd' "$log")
-  errs=$($G -aEc '\] E/zygisk|\] E/zygiskd' "$log")
+  # Single pass over the verbose log instead of 9 separate grep scans.
+  stats=$(/system/bin/awk '
+    /hyos: companion broker up/ { broker=1 }
+    /hyos: PLT hooked fork/ { fork=1 }
+    /hyos: PLT hooked selinux_android_setcontext/ { setctx=1 }
+    /hyos: inline hooked pthread_setname_np/ { inl=1 }
+    /direct companion \x27.*\x27 -> fd=[0-9]/ { direct++ }
+    /Failed to connect HyperOS/ { failed++ }
+    /app-connect rejected/ { rejects++ }
+    /\] W\/zygiskd?/ { warns++ }
+    /\] E\/zygiskd?/ { errs++ }
+    END { printf "%d %d %d %d %d %d %d %d %d\n", broker+0, fork+0, setctx+0, inl+0, direct+0, failed+0, rejects+0, warns+0, errs+0 }
+  ' "$log" 2>/dev/null)
+  if [ -n "$stats" ]; then
+    set -- $stats
+    broker=$1; fork=$2; setctx=$3; inl=$4; direct=$5; failed=$6; rejects=$7; warns=$8; errs=$9
+  fi
 fi
 skip=0; [ -f /data/adb/modules/rezygisk-zn/skip_hyos ] && skip=1
 up=$(/system/bin/cut -d' ' -f1 /proc/uptime | /system/bin/cut -d. -f1)

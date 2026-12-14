@@ -7,6 +7,7 @@ LLVM_BIN ?= /data/data/com.termux/files/home/toolchains/llvm-24/bin
 all:
 	PATH=$(LLVM_BIN):$$PATH \
 	$(MAKE) -C $(KDIR) O=$(KBUILD_OUTPUT) M=$(CURDIR) ARCH=arm64 LLVM=1 modules
+	$(LLVM_BIN)/llvm-strip --strip-debug zn_spoof.ko
 
 clean:
 	PATH=$(LLVM_BIN):$$PATH \

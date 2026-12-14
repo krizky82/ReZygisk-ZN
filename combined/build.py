@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent
 OVERLAY = ROOT / "overlay"
 WEBROOT = ROOT / "webroot"
 REBRAND_MARK = b"/data/adb/rezygisk-zn"
-DROPPED = re.compile(r"^(misaki\.sig|machikado\.[^/]+)$")
+DROPPED = re.compile(r"^(misaki\.sig|machikado\.[^/]+|(?:bin|lib)/(?:armeabi-v7a|x86|x86_64)/.*)$")
 
 
 def sha(data: bytes) -> bytes:
@@ -46,6 +46,8 @@ def patch_prop(text: str) -> str:
 def patch_customize(text: str) -> str:
     # The machikado/misaki files are dropped, so their extract calls must go too.
     text = re.sub(r"^\s*extract \"\$ZIPFILE\" '(?:machikado\.[^']+|misaki\.sig)'.*\n", "", text, flags=re.M)
+    # Arm64-only build: skip 32-bit binary extraction even on 32-bit-capable devices.
+    text = text.replace("SUPPORTS_32BIT=true\n", "SUPPORTS_32BIT=false\n")
 
     # upstream puts 64-bit libs in lib64/ and only extracts known files.
     lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"

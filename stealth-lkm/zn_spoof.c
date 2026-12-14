@@ -31,23 +31,34 @@ static const char spoofed_io[] =
     "write_bytes: 0\n"
     "cancelled_write_bytes: 0\n";
 
+static bool should_spoof_task(struct task_struct *task) {
+  unsigned int uid, tgt;
+
+  if (!task) return false;
+  uid = from_kuid_munged(&init_user_ns, task_uid(task));
+  tgt = READ_ONCE(target_uid);
+  return tgt != 0 ? uid == tgt : (uid >= 90000 && uid < 100000);
+}
+
 static int io_entry_proc(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
+  struct task_struct *task = (struct task_struct *)regs->regs[3];
 
-  if (!READ_ONCE(enabled)) return 1;
+  if (!READ_ONCE(enabled) || !should_spoof_task(task)) return 1;
 
   args->m = (struct seq_file *)regs->regs[0];
-  args->task = (struct task_struct *)regs->regs[3];
+  args->task = task;
 
   return 0;
 }
 
 static int io_entry_do(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
+  struct task_struct *task = (struct task_struct *)regs->regs[0];
 
-  if (!READ_ONCE(enabled)) return 1;
+  if (!READ_ONCE(enabled) || !should_spoof_task(task)) return 1;
 
-  args->task = (struct task_struct *)regs->regs[0];
+  args->task = task;
   args->m = (struct seq_file *)regs->regs[1];
 
   return 0;
@@ -57,15 +68,11 @@ static int io_return(struct kretprobe_instance *ri, struct pt_regs *regs) {
   struct io_args *args = (struct io_args *)ri->data;
   struct task_struct *task = args->task;
   struct seq_file *m = args->m;
-  unsigned int uid, tgt;
   const size_t len = sizeof(spoofed_io) - 1;
 
   if (!READ_ONCE(enabled) || regs_return_value(regs) != 0) return 0;
   if (!task || !m || !m->buf || !m->count || seq_has_overflowed(m)) return 0;
-
-  uid = from_kuid_munged(&init_user_ns, task_uid(task));
-  tgt = READ_ONCE(target_uid);
-  if (tgt != 0 ? uid != tgt : (uid < 90000 || uid >= 100000)) return 0;
+  if (!should_spoof_task(task)) return 0;
 
   if (m->size <= len) return 0;
 
