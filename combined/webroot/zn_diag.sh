@@ -82,8 +82,17 @@ if [ -s "$DIAG_JSON" ]; then
     direct=$1; failed=$2; rejects=$3; respawns=$4; busy_retries=$5
   fi
 fi
+MON_JSON=/data/adb/rezygisk-zn/monitor_diag.json
+mon='null'
+if [ -s "$MON_JSON" ]; then
+  m=$(/system/bin/cat "$MON_JSON" 2>/dev/null)
+  case "$m" in
+    '{'*'}') mon=$m ;;
+  esac
+fi
+
 skip=0; [ -f /data/adb/modules/rezygisk-zn/skip_hyos ] && skip=1
 up=$(/system/bin/cut -d' ' -f1 /proc/uptime | /system/bin/cut -d. -f1)
 
-printf '{"procs":[%s],"hooks":{"broker":%s,"fork":%s,"setcontext":%s,"setname":%s,"skipped":%s},"counters":{"direct":%s,"failed":%s,"rejects":%s,"respawns":%s,"busy_retries":%s,"warns":%s,"errors":%s},"health":{"traced":%s,"lingering_tracer":%s,"zn_companion":%s,"lkm":%s},"uptime":%s}\n' \
-  "$procs" "$broker" "$fork" "$setctx" "$inl" "$skip" "${direct:-0}" "${failed:-0}" "${rejects:-0}" "${respawns:-0}" "${busy_retries:-0}" "${warns:-0}" "${errs:-0}" "$traced" "$lingering_tracer" "$zn_companion" "$lkm" "${up:-0}"
+printf '{"procs":[%s],"hooks":{"broker":%s,"fork":%s,"setcontext":%s,"setname":%s,"skipped":%s},"counters":{"direct":%s,"failed":%s,"rejects":%s,"respawns":%s,"busy_retries":%s,"warns":%s,"errors":%s},"health":{"traced":%s,"lingering_tracer":%s,"zn_companion":%s,"lkm":%s},"monitor":%s,"uptime":%s}\n' \
+  "$procs" "$broker" "$fork" "$setctx" "$inl" "$skip" "${direct:-0}" "${failed:-0}" "${rejects:-0}" "${respawns:-0}" "${busy_retries:-0}" "${warns:-0}" "${errs:-0}" "$traced" "$lingering_tracer" "$zn_companion" "$lkm" "$mon" "${up:-0}"

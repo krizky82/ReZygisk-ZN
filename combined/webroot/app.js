@@ -95,6 +95,7 @@ function mock(command) {
       hooks: { broker: 1, fork: 1, setcontext: 1, setname: 1, skipped: 0 },
       counters: { direct: 3, failed: 0, rejects: 0, respawns: 0, busy_retries: 0, warns: 0, errors: 0 },
       health: { traced: 0, lingering_tracer: 0, zn_companion: 1, lkm: 1 },
+      monitor: { stops: 48, stop_avg_us: 190, stop_max_us: 1400, injections: 4, inject_avg_us: 820, inject_max_us: 1400, timeouts: 0 },
       uptime: 3700,
     });
   }
@@ -222,6 +223,11 @@ function renderHome() {
   return pageNode;
 }
 
+function fmtUs(us) {
+  const n = Number(us) || 0;
+  return n < 1000 ? `${n} µs` : `${(n / 1000).toFixed(1)} ms`;
+}
+
 function fmtUptime(sec) {
   const s = Number(sec) || 0;
   const h = Math.floor(s / 3600);
@@ -248,6 +254,15 @@ function renderDiagnostics() {
   const extra = (c.respawns || c.busy_retries) ? ` · ${c.respawns ?? 0} respawns · ${c.busy_retries ?? 0} retries` : "";
   diagCard.append(row("⇄", "Companion connects", `${c.direct ?? 0} ok · ${c.failed ?? 0} failed · ${c.rejects ?? 0} rejected${extra}`));
   diagCard.append(row("!", "Daemon log", `${c.warns ?? 0} warnings · ${c.errors ?? 0} errors this boot`));
+  if (diag.monitor) {
+    const m = diag.monitor;
+    const to = m.timeouts > 0 ? ` · ${m.timeouts} timeouts` : "";
+    diagCard.append(row(
+      "⏱",
+      "Monitor timing",
+      `${m.injections ?? 0} inj (avg ${fmtUs(m.inject_avg_us)} · max ${fmtUs(m.inject_max_us)}) · ${m.stops ?? 0} stops (avg ${fmtUs(m.stop_avg_us)} · max ${fmtUs(m.stop_max_us)})${to}`,
+    ));
+  }
   diagCard.append(row("◷", "Uptime", fmtUptime(diag.uptime)));
 
   if (diag.health) {
