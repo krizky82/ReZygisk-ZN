@@ -131,7 +131,9 @@ class BuildNativeOnlyTest(unittest.TestCase):
             self.assertIn("name=ReZygisk + ZN", prop)
             self.assertIn("author=krizky, The PerformanC Organization (ReZygisk), VeryBaaad (ZNNext)", prop)
             self.assertNotIn("updateJson", prop)
-            self.assertIn("native Zygisk Next API loader", prop)
+            self.assertIn("native Zygisk Next API v4 loader", prop)
+            self.assertIn("ReZygisk (PerformanC)", prop)
+            self.assertIn("ZNNext (VeryBaaad)", prop)
 
             for name in names:
                 if name.endswith(".sha256"):

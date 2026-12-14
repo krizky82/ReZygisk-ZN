@@ -40,7 +40,7 @@ def patch_prop(text: str) -> str:
         elif key == "author":
             line = "author=krizky, The PerformanC Organization (ReZygisk), VeryBaaad (ZNNext)"
         elif key == "description":
-            line = "description=Standalone Zygisk implementation with the native Zygisk Next API loader."
+            line = "description=Standalone arm64 Zygisk (pure-Rust daemon) with native Zygisk Next API v4 loader, HyperOS runtime, and kernel stealth. Based on ReZygisk (PerformanC) & ZNNext (VeryBaaad)."
         out.append(line)
     return "\n".join(out) + "\n"
 
