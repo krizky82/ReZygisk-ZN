@@ -1,0 +1,70 @@
+#!/system/bin/sh
+# JSON status feed for the ReZygisk + ZN WebUI.
+
+MOD=/data/adb/modules/rezygisk-zn
+STATE=/data/adb/rezygisk-zn/state.json
+
+clean() {
+  printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\'
+}
+
+version=$(/system/bin/grep -m1 '^version=' "$MOD/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+kernel=$(/system/bin/uname -r 2>/dev/null)
+android=$(/system/bin/getprop ro.build.version.release 2>/dev/null)
+state='{}'
+if [ -s "$STATE" ]; then
+  s=$(/system/bin/cat "$STATE")
+  case "$s" in
+    '{'*'}') state=$s ;;
+  esac
+fi
+
+zn=''
+for f in /data/adb/modules/*/zn_modules.txt; do
+  [ -f "$f" ] || continue
+  dir=$(/system/bin/dirname "$f")
+  id=$(/system/bin/basename "$dir")
+  name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  [ -n "$name" ] || name="$id"
+  rules=$(/system/bin/cat "$f" | /system/bin/tr '\n' ';' | /system/bin/tr -d '"\\')
+  dis=0
+  [ -f "$dir/disable" ] && dis=1
+  zn="$zn{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"rules\":\"$(clean "$rules")\",\"disabled\":$dis},"
+done
+zn=${zn%,}
+
+lkm=0
+if /system/bin/grep -q '^zn_spoof ' /proc/modules 2>/dev/null; then lkm=1; fi
+
+lkm_enabled=0
+if [ ! -f "$MOD/stealth_disabled" ]; then lkm_enabled=1; fi
+
+KSUD=${KSUD:-/data/adb/ksu/bin/ksud}
+KSU_SUSFS=${KSU_SUSFS:-/data/adb/ksu/bin/ksu_susfs}
+
+susfs_supported=0
+susfs=unsupported
+for tool in "$KSUD" "$KSU_SUSFS"; do
+  [ -x "$tool" ] || continue
+  case "$tool" in
+    */ksud) ver=$("$tool" susfs show version 2>/dev/null | /system/bin/head -1) ;;
+    *) ver=$("$tool" show version 2>/dev/null | /system/bin/head -1) ;;
+  esac
+  case "$ver" in
+    v[0-9]*)
+      susfs_supported=1
+      susfs="$ver"
+      break
+      ;;
+  esac
+done
+if [ "$susfs_supported" -eq 0 ] && [ ! -x "$KSUD" ] && [ ! -x "$KSU_SUSFS" ]; then
+  susfs="tool unavailable"
+fi
+
+flag=0
+if [ -f "$MOD/znnext_disabled" ]; then flag=1; fi
+
+printf '{"state":%s,"version":"%s","kernel":"%s","android":"%s","zn":[%s],"lkm":%s,"lkm_enabled":%s,"susfs_supported":%s,"susfs":"%s","flag":%s}\n' \
+  "$state" "$(clean "$version")" "$(clean "$kernel")" "$(clean "$android")" \
+  "$zn" "$lkm" "$lkm_enabled" "$susfs_supported" "$(clean "$susfs")" "$flag"

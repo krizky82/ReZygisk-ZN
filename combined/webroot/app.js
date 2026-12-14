@@ -1,0 +1,523 @@
+const MOD = "/data/adb/modules/rezygisk-zn";
+const STATUS = `${MOD}/webroot/zn_status.sh`;
+const DIAG = `${MOD}/webroot/zn_diag.sh`;
+const LS = {
+  ui: "/ReZygisk/ui_mode",
+  fullscreen: "/ReZygisk/fullscreen",
+  font: "/ReZygisk/system_font",
+};
+
+const pages = ["home", "modules", "actions", "logs", "settings"];
+const icons = { home: "⌂", modules: "◇", actions: "⚙", logs: "▤", settings: "☰" };
+const labels = { home: "Home", modules: "Modules", actions: "Actions", logs: "Logs", settings: "Settings" };
+
+let page = "home";
+let data = null;
+let diag = null;
+let busy = false;
+let logText = "";
+let logFilter = "all";
+let logLoaded = false;
+const LOGS = `${MOD}/webroot/zn_logs.sh`;
+const LOG_FILTERS = ["all", "zn", "monitor", "daemon"];
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function logError(message) {
+  // Whitelist: the text ends up inside a root shell command, so nothing but plain characters may pass.
+  const safe = String(message).replace(/[^A-Za-z0-9 _.,:|()\/\-]/g, "_").slice(0, 400);
+  if (typeof ksu !== "undefined") {
+    try {
+      ksu.exec(`echo "${safe}" > /data/adb/modules/rezygisk-zn/webui_error.log`, "{}", "errcb");
+    } catch (_) { /* nothing more we can do */ }
+  }
+}
+window.errcb = () => {};
+window.addEventListener("error", (event) => logError(`${event.message} | ${event.error?.stack || ""}`));
+window.addEventListener("unhandledrejection", (event) => logError(`${event.reason?.message || event.reason} | ${event.reason?.stack || ""}`));
+
+function exec(command) {
+  if (typeof ksu === "undefined") {
+    return Promise.resolve({ errno: 0, stdout: mock(command), stderr: "" });
+  }
+  return new Promise((resolve) => {
+    const cb = `cb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    window[cb] = (errno, stdout, stderr) => {
+      delete window[cb];
+      resolve({ errno, stdout, stderr });
+    };
+    try {
+      ksu.exec(command, "{}", cb);
+    } catch (error) {
+      delete window[cb];
+      resolve({ errno: -1, stdout: "", stderr: String(error) });
+    }
+  });
+}
+
+function mock(command) {
+  if (command.includes("zn_status.sh")) {
+    return JSON.stringify({
+      state: { root: "KernelSU", monitor: { state: "0" }, zygote: { "64": 1 }, rezygiskd: { "64": { modules: ["zygisk_lsposed", "zygisk-sui"] } } },
+      version: "v1.0.0 + ZN",
+      kernel: "6.12.92-android16",
+      android: "16",
+      zn: [{ id: "zygisk_lsposed", name: "LSPosed", rules: "path=/system_ext/bin/hyos_spawner companion zygisk/arm64-v8a.so;name=artd companion zygisk/arm64-v8a.so" }],
+      lkm: 1,
+      lkm_enabled: 1,
+      susfs_supported: 1,
+      susfs: "v1.5.7",
+      flag: 0,
+    });
+  }
+  if (command.includes("zn_diag.sh")) {
+    return JSON.stringify({
+      procs: [{ pid: 2297, name: "./bin/zygiskd64", rss_kb: 2476 }],
+      hooks: { broker: 1, fork: 1, setcontext: 1, setname: 1, skipped: 0 },
+      counters: { direct: 3, failed: 0, rejects: 0, warns: 0, errors: 0 },
+      uptime: 3700,
+    });
+  }
+  return "";
+}
+
+function getLS(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+function setLS(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
+
+function applyTheme() {
+  const ui = getLS(LS.ui, "material");
+  document.documentElement.dataset.ui = ui === "miuix" ? "miuix" : "material";
+  document.documentElement.dataset.font = getLS(LS.font, "false") === "true" ? "system" : "default";
+  if (typeof ksu !== "undefined" && typeof ksu.fullScreen === "function") {
+    try { ksu.fullScreen(getLS(LS.fullscreen, "true") !== "false"); } catch (_) { /* optional API */ }
+  }
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = String(text);
+  return node;
+}
+
+function row(icon, title, meta, badge, badgeClass) {
+  const line = el("div", "row");
+  line.append(el("div", "glyph", icon));
+  const body = el("div", "body");
+  body.append(el("div", "title", title));
+  if (meta) body.append(el("div", "meta", meta));
+  line.append(body);
+  if (badge) line.append(el("span", `badge ${badgeClass || ""}`, badge));
+  return line;
+}
+
+function chip(label, state) {
+  const node = el("div", `chip ${state}`, "");
+  node.append(el("span", "dot"));
+  node.append(document.createTextNode(label));
+  return node;
+}
+
+function card(title, subtitle) {
+  const node = el("section", "card");
+  if (title) {
+    const heading = el("h2", "", title);
+    if (subtitle) heading.style.marginBottom = "2px";
+    node.append(heading);
+  }
+  if (subtitle) node.append(el("div", "card-sub", subtitle));
+  return node;
+}
+
+function parseRules(rules) {
+  const targets = [];
+  let companion = false;
+  String(rules || "").split(";").filter(Boolean).forEach((rule) => {
+    const parts = rule.trim().split(/\s+/);
+    if (!parts.length) return;
+    const kv = parts[0].split("=");
+    if (kv.length > 1) targets.push(kv.slice(1).join("="));
+    if (parts.includes("companion")) companion = true;
+  });
+  return { targets, companion };
+}
+
+function statusInfo() {
+  const s = data?.state || {};
+  const z64 = s.zygote?.["64"];
+  const z32 = s.zygote?.["32"];
+  const monitor = s.monitor?.state;
+  const znCount = data?.zn?.length || 0;
+  const running = monitor === "0";
+  const zygotes = [z64, z32].filter((v) => v !== undefined);
+  const injected = zygotes.filter((v) => v === 1).length;
+  if (running && zygotes.length && injected === zygotes.length) {
+    return { title: "Active", detail: `Zygisk and ZN loader are running · ${znCount} ZN module(s)`, cls: "ok" };
+  }
+  if (running && injected > 0) {
+    return { title: "Partial", detail: "Some zygote architectures are not injected", cls: "warn" };
+  }
+  return { title: "Inactive", detail: "The init monitor is not tracing", cls: "bad" };
+}
+
+function renderHome() {
+  const pageNode = el("div", "page");
+  const info = statusInfo();
+  const hero = el("div", "hero");
+  hero.append(el("div", "eyebrow", "ReZygisk + Zygisk Next API"));
+  const status = el("div", "status", info.title);
+  hero.append(status);
+  hero.append(el("div", "detail", info.detail));
+  const chips = el("div", "chips");
+  const hyos = (data?.zn || []).some((m) => String(m.rules || "").includes("hyos_spawner"));
+  const companions = (data?.zn || []).filter((m) => parseRules(m.rules).companion).length;
+  chips.append(chip("Zygisk", data?.state?.zygote?.["64"] === 1 ? "ok" : "bad"));
+  chips.append(chip("ZN loader", data?.zn?.length ? "ok" : "warn"));
+  chips.append(chip("HyOS runtime", hyos ? "ok" : "warn"));
+  chips.append(chip(`Companion ${companions}`, companions ? "ok" : "warn"));
+  chips.append(chip(`Stealth module ${data?.lkm === 1 ? "on" : "off"}`, data?.lkm === 1 && data?.lkm_enabled === 1 ? "ok" : "warn"));
+  if (!data) chips.append(chip("SUSFS unknown", "warn"));
+  else if (data?.susfs === "tool unavailable") chips.append(chip("SUSFS tool unavailable", "warn"));
+  else if (data?.susfs_supported === 1) chips.append(chip(`SUSFS ${data?.susfs || ""}`.trim(), "ok"));
+  else chips.append(chip("SUSFS unsupported", "warn"));
+  hero.append(chips);
+  pageNode.append(hero);
+
+  const infoCard = card("Device");
+  infoCard.append(row("◉", "Root", data?.state?.root || "Unknown"));
+  infoCard.append(row("▤", "Version", data?.version || "Unknown"));
+  infoCard.append(row("⬡", "Kernel", data?.kernel || "Unknown"));
+  infoCard.append(row("▣", "Android", data?.android || "Unknown"));
+  pageNode.append(infoCard);
+  return pageNode;
+}
+
+function fmtUptime(sec) {
+  const s = Number(sec) || 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
+function renderDiagnostics() {
+  const diagCard = card("Diagnostics", "Live state of the daemons and the HyperOS runtime");
+  if (!diag) {
+    diagCard.append(el("div", "empty", "Diagnostics unavailable."));
+    return diagCard;
+  }
+  const hooks = diag.hooks || {};
+  const chips = el("div", "chips");
+  chips.append(chip("Broker", hooks.broker ? "ok" : "warn"));
+  chips.append(chip("fork", hooks.fork ? "ok" : "warn"));
+  chips.append(chip("setcontext", hooks.setcontext ? "ok" : "warn"));
+  chips.append(chip("setname", hooks.setname ? "ok" : "warn"));
+  if (hooks.skipped) chips.append(chip("Hooks skipped by flag", "bad"));
+  diagCard.append(chips);
+
+  const c = diag.counters || {};
+  diagCard.append(row("⇄", "Companion connects", `${c.direct ?? 0} ok · ${c.failed ?? 0} failed · ${c.rejects ?? 0} rejected`));
+  diagCard.append(row("!", "Daemon log", `${c.warns ?? 0} warnings · ${c.errors ?? 0} errors this boot`));
+  diagCard.append(row("◷", "Uptime", fmtUptime(diag.uptime)));
+
+  const procs = Array.isArray(diag.procs) ? diag.procs : [];
+  const total = procs.reduce((sum, p) => sum + (Number(p.rss_kb) || 0), 0);
+  diagCard.append(row("▦", `Processes (${procs.length})`, `${(total / 1024).toFixed(1)} MB resident in total`));
+  procs.forEach((p) => {
+    const name = String(p.name || "").replace(/^\.\/bin\//, "");
+    diagCard.append(row("·", name, `pid ${p.pid} · ${(Number(p.rss_kb) / 1024).toFixed(1)} MB`));
+  });
+  return diagCard;
+}
+
+function renderModules() {
+  const pageNode = el("div", "page");
+  const zygisk = data?.state?.rezygiskd || {};
+  const zNames = new Set();
+  Object.values(zygisk).forEach((d) => ((d && d.modules) || []).forEach((name) => zNames.add(name)));
+
+  const zCard = card(`Zygisk modules (${zNames.size})`);
+  if (!zNames.size) zCard.append(el("div", "empty", "No Zygisk modules loaded."));
+  [...zNames].forEach((name) => zCard.append(row("◆", name, "Zygisk API", "ZYG", "")));
+  pageNode.append(zCard);
+
+  const znCard = card(`Zygisk Next API modules (${data?.zn?.length || 0})`);
+  if (!data?.zn?.length) znCard.append(el("div", "empty", "No ZN modules declared."));
+  (data?.zn || []).forEach((mod) => {
+    const parsed = parseRules(mod.rules);
+    const meta = parsed.targets.length ? `Targets: ${parsed.targets.join(", ")}` : "No targets declared";
+    const line = row("◇", mod.name, meta, mod.disabled === 1 ? "disabled" : (parsed.companion ? "companion" : "ZN"), mod.disabled === 1 ? "" : (parsed.companion ? "on" : "zn"));
+    if (SAFE_ID.test(String(mod.id || ""))) {
+      const label = el("label", "switch");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = mod.disabled !== 1;
+      input.dataset.modToggle = mod.id;
+      label.append(input, el("span", "track"));
+      line.append(label);
+    }
+    znCard.append(line);
+  });
+  if (data?.zn?.length) znCard.append(el("div", "card-sub", "Module toggles take effect after a reboot."));
+  pageNode.append(znCard);
+  pageNode.append(renderDiagnostics());
+  return pageNode;
+}
+
+function renderActions() {
+  const pageNode = el("div", "page");
+  const monitorCard = card("Init monitor");
+  const start = el("button", "action primary", "Start tracing");
+  start.dataset.action = "monitor-start";
+  const pause = el("button", "action", "Pause tracing");
+  pause.dataset.action = "monitor-pause";
+  const stop = el("button", "action", "Exit monitor");
+  stop.dataset.action = "monitor-exit";
+  monitorCard.append(start, pause, stop);
+  pageNode.append(monitorCard);
+
+  const znCard = card("Zygisk Next API");
+  const toggle = el("button", "action", data?.flag === 1 ? "Enable ZN loader" : "Disable ZN loader");
+  toggle.dataset.action = "zn-toggle";
+  znCard.append(toggle);
+  pageNode.append(znCard);
+
+  const stealthCard = card("Stealth Module", "LKM based stealth module");
+  const lkmToggle = el("button", "action", data?.lkm_enabled === 1 ? "Disable stealth module" : "Enable stealth module");
+  lkmToggle.dataset.action = "lkm-toggle";
+  stealthCard.append(lkmToggle);
+  pageNode.append(stealthCard);
+  return pageNode;
+}
+
+function renderLogs() {
+  const pageNode = el("div", "page");
+  const logCard = card("Logs", "Recent lines from ReZygisk, the ZN loader and LSPosed");
+  const segment = el("div", "segment");
+  [["all", "All"], ["zn", "ZN"], ["monitor", "Monitor"], ["daemon", "Daemon"]].forEach(([value, label]) => {
+    const button = el("button", "", label);
+    button.dataset.logFilter = value;
+    button.setAttribute("aria-pressed", logFilter === value ? "true" : "false");
+    segment.append(button);
+  });
+  logCard.append(segment);
+  const reload = el("button", "action", "Reload logs");
+  reload.dataset.action = "logs-reload";
+  logCard.append(reload);
+  const pre = el("pre", "logview", logLoaded ? (logText || "No matching log lines.") : "Loading...");
+  logCard.append(pre);
+  pageNode.append(logCard);
+  return pageNode;
+}
+
+async function loadLogs() {
+  const filter = LOG_FILTERS.includes(logFilter) ? logFilter : "all";
+  const result = await exec(`/system/bin/sh ${LOGS} ${filter}`);
+  logText = result.errno === 0 ? String(result.stdout || "").trim() : `Failed to read logs (${result.errno}) ${result.stderr || ""}`;
+  logLoaded = true;
+}
+
+function switchRow(title, meta, key, checked) {
+  const line = el("div", "row");
+  const body = el("div", "body");
+  body.append(el("div", "title", title));
+  body.append(el("div", "meta", meta));
+  line.append(body);
+  const label = el("label", "switch");
+  const input = el("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.dataset.setting = key;
+  label.append(input, el("span", "track"));
+  line.append(label);
+  return line;
+}
+
+function renderSettings() {
+  const pageNode = el("div", "page");
+  const themeCard = card("Appearance");
+  const segment = el("div", "segment");
+  [["material", "Material"], ["miuix", "MIUIX"]].forEach(([value, label]) => {
+    const button = el("button", "", label);
+    button.dataset.theme = value;
+    button.setAttribute("aria-pressed", getLS(LS.ui, "material") === value ? "true" : "false");
+    segment.append(button);
+  });
+  themeCard.append(segment);
+  themeCard.append(switchRow("Fullscreen", "Use the whole WebView", "fullscreen", getLS(LS.fullscreen, "true") !== "false"));
+  themeCard.append(switchRow("System font", "Use the Android UI font", "font", getLS(LS.font, "false") === "true"));
+  pageNode.append(themeCard);
+
+  const about = card("About");
+  about.append(row("◇", "ReZygisk + ZN", "Native Zygisk Next API loader, companion host and kernel stealth", "v1"));
+  pageNode.append(about);
+  return pageNode;
+}
+
+function render() {
+  applyTheme();
+  const root = document.getElementById("app");
+  root.replaceChildren();
+  const bar = el("header", "topbar");
+  const titleWrap = el("div");
+  titleWrap.append(el("h1", "", "ReZygisk + ZN"));
+  titleWrap.append(el("div", "sub", "Zygisk · Zygisk Next API · HyperOS runtime"));
+  bar.append(titleWrap);
+  const refresh = el("button", "icon-btn", "↻");
+  refresh.dataset.action = "refresh";
+  refresh.setAttribute("aria-label", "Refresh");
+  bar.append(refresh);
+  root.append(bar);
+
+  const view = page === "home" ? renderHome()
+    : page === "modules" ? renderModules()
+    : page === "actions" ? renderActions()
+    : page === "logs" ? renderLogs()
+    : renderSettings();
+  view.id = "view";
+  root.append(view);
+
+  const nav = el("nav", "nav");
+  pages.forEach((name) => {
+    const button = el("button");
+    button.dataset.page = name;
+    if (name === page) button.setAttribute("aria-current", "page");
+    button.append(el("span", "ico", icons[name]));
+    button.append(document.createTextNode(labels[name]));
+    nav.append(button);
+  });
+  root.append(nav);
+}
+
+async function loadData() {
+  const result = await exec(`/system/bin/sh ${STATUS}`);
+  if (result.errno !== 0 || !result.stdout) return false;
+  try { data = JSON.parse(result.stdout); return true; } catch { return false; }
+}
+
+async function loadDiag() {
+  const result = await exec(`/system/bin/sh ${DIAG}`);
+  if (result.errno !== 0 || !result.stdout) { diag = null; return; }
+  try { diag = JSON.parse(result.stdout); } catch { diag = null; }
+}
+
+function toast(message) {
+  const old = document.querySelector(".toast");
+  if (old) old.remove();
+  const node = el("div", "toast", message);
+  document.body.append(node);
+  setTimeout(() => node.remove(), 2200);
+}
+
+async function runAction(action) {
+  if (busy) return;
+  busy = true;
+  try {
+    switch (action) {
+      case "refresh":
+        await loadData();
+        render();
+        await loadDiag();
+        render();
+        break;
+      case "monitor-start":
+        await exec(`${MOD}/bin/zygisk-ptrace64 ctl start`);
+        toast("Monitor start requested");
+        break;
+      case "monitor-pause":
+        await exec(`${MOD}/bin/zygisk-ptrace64 ctl stop`);
+        toast("Monitor paused");
+        break;
+      case "monitor-exit":
+        await exec(`${MOD}/bin/zygisk-ptrace64 ctl exit`);
+        toast("Monitor exiting");
+        break;
+      case "logs-reload":
+        await loadLogs();
+        render();
+        break;
+      case "zn-toggle":
+        await exec(data?.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`);
+        toast("ZN loader flag changed");
+        await loadData();
+        render();
+        break;
+      case "lkm-toggle":
+        if (data?.lkm_enabled === 1) {
+          await exec(`/system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/touch ${MOD}/stealth_disabled`);
+          toast("Stealth module disabled (persistent)");
+        } else {
+          await exec(`/system/bin/rm -f ${MOD}/stealth_disabled; /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko`);
+          toast("Stealth module enabled (persistent)");
+        }
+        await loadData();
+        render();
+        break;
+    }
+  } finally {
+    busy = false;
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const theme = (event.target instanceof Element ? event.target : document.body).closest("[data-theme]");
+  if (theme) {
+    setLS(LS.ui, theme.dataset.theme);
+    render();
+    return;
+  }
+  const filter = (event.target instanceof Element ? event.target : document.body).closest("[data-log-filter]");
+  if (filter) {
+    logFilter = filter.dataset.logFilter;
+    loadLogs().then(render);
+    return;
+  }
+  const navButton = (event.target instanceof Element ? event.target : document.body).closest("[data-page]");
+  if (navButton) {
+    page = navButton.dataset.page;
+    render();
+    if (page === "logs" && !logLoaded) loadLogs().then(render);
+    return;
+  }
+  const action = event.target instanceof Element ? event.target.closest("[data-action]") : null;
+  if (action) runAction(action.dataset.action);
+});
+
+document.addEventListener("change", async (event) => {
+  const modInput = event.target instanceof Element ? event.target.closest("[data-mod-toggle]") : null;
+  if (modInput) {
+    const id = modInput.dataset.modToggle;
+    if (!SAFE_ID.test(id) || id === "rezygisk-zn" || busy) {
+      modInput.checked = !modInput.checked;
+      return;
+    }
+    busy = true;
+    try {
+      const dir = `/data/adb/modules/${id}`;
+      const result = await exec(modInput.checked ? `/system/bin/rm -f ${dir}/disable` : `/system/bin/touch ${dir}/disable`);
+      if (result.errno !== 0) toast("Failed to change the module state");
+      else toast(modInput.checked ? "Module enabled (reboot to apply)" : "Module disabled (reboot to apply)");
+      await loadData();
+      render();
+    } finally {
+      busy = false;
+    }
+    return;
+  }
+  const input = event.target instanceof Element ? event.target.closest("[data-setting]") : null;
+  if (!input) return;
+  const key = input.dataset.setting;
+  setLS(LS[key], input.checked ? "true" : "false");
+  applyTheme();
+});
+
+(async () => {
+  applyTheme();
+  await loadData();
+  render();
+  // Diagnostics are slower; they must never delay the first paint.
+  await loadDiag();
+  render();
+})();

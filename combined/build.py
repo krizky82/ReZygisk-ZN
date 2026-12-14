@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Repack a ReZygisk release zip so it also ships the native ZN loader.
+
+usage: build.py <ReZygisk-release.zip> <libzygisk_zn.so> <libzygisk_ptrace.so> <zygiskd> <zn_spoof.ko> <output.zip>
+
+The ZN-capable ptracer and daemon from the zn-handoff branch must replace the
+upstream ones, otherwise the monitor never injects the ZN loader or its companion.
+No ZNNext module or znnd is bundled.
+"""
+import hashlib
+import os
+import re
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+OVERLAY = ROOT / "overlay"
+WEBROOT = ROOT / "webroot"
+REBRAND_MARK = b"/data/adb/rezygisk-zn"
+DROPPED = re.compile(r"^(misaki\.sig|machikado\.[^/]+)$")
+
+
+def sha(data: bytes) -> bytes:
+    return hashlib.sha256(data).hexdigest().encode()
+
+
+def patch_prop(text: str) -> str:
+    out = []
+    for line in text.splitlines():
+        key = line.split("=", 1)[0]
+        if key == "updateJson":
+            continue  # an update would silently drop the ZN loader
+        if key == "id":
+            line = "id=rezygisk-zn"
+        if key == "name":
+            line = "name=ReZygisk + ZN"
+        elif key == "version":
+            line += " + ZN"
+        elif key == "description":
+            line = "description=Standalone Zygisk implementation with the native Zygisk Next API loader."
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def patch_customize(text: str) -> str:
+    # The machikado/misaki files are dropped, so their extract calls must go too.
+    text = re.sub(r"^\s*extract \"\$ZIPFILE\" '(?:machikado\.[^']+|misaki\.sig)'.*\n", "", text, flags=re.M)
+
+    # upstream puts 64-bit libs in lib64/ and only extracts known files.
+    lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"
+    assert lib_line in text, "customize.sh: arm64 libzygisk extraction not found"
+    zn_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk_zn.so' \"$MODPATH/lib64\" true\n"
+    lkm_line = "    extract \"$ZIPFILE\" 'zn_spoof.ko' \"$MODPATH\" true\n"
+    return text.replace(lib_line, lib_line + zn_line + lkm_line, 1)
+
+
+def patch_post_fs_data(text: str) -> str:
+    needle = "MODDIR=${0%/*}\n"
+    assert needle in text, "post-fs-data.sh: MODDIR line not found"
+    text = text.replace(needle, needle + (OVERLAY / "susfs-post-fs-data.sh").read_text(), 1)
+    text = text.replace("export TMP_PATH=/data/adb/rezygisk\n",
+                        "export TMP_PATH=/data/adb/rezygisk-zn\n")
+    return text.replace("  chcon u:object_r:system_file:s0 $1\n",
+                        "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n")
+
+
+def patch_rezygisk_sh(text: str) -> str:
+    # Runs from post-fs-data.d under `set -e`: a wrong MODDIR aborts boot-time startup.
+    old = "MODDIR=/data/adb/modules/rezygisk\n"
+    assert old in text, "rezygisk.sh: MODDIR line not found"
+    return text.replace(old, "MODDIR=/data/adb/modules/rezygisk-zn\n", 1)
+
+
+def patch_uninstall(text: str) -> str:
+    old = "export TMP_PATH=/data/adb/rezygisk\n"
+    assert old in text, "uninstall.sh: TMP_PATH line not found"
+    return text.replace(old, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
+
+
+PATCHERS = {
+    "rezygisk.sh": patch_rezygisk_sh,
+    "uninstall.sh": patch_uninstall,
+    "module.prop": patch_prop,
+    "customize.sh": patch_customize,
+    "post-fs-data.sh": patch_post_fs_data,
+}
+
+
+def is_aarch64_elf(data: bytes) -> bool:
+    return len(data) >= 20 and data[:4] == b"\x7fELF" and data[18] == 183
+
+
+def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lkm_path: str, out_path: str) -> None:
+    loader_bytes = Path(loader_path).read_bytes()
+    if not is_aarch64_elf(loader_bytes):
+        sys.exit("libzygisk_zn.so must be an aarch64 ELF")
+
+    ptracer_bytes = Path(ptracer_path).read_bytes()
+    if not is_aarch64_elf(ptracer_bytes):
+        sys.exit("libzygisk_ptrace.so must be an aarch64 ELF")
+
+    daemon_bytes = Path(daemon_path).read_bytes()
+    if not is_aarch64_elf(daemon_bytes):
+        sys.exit("zygiskd must be an aarch64 ELF")
+
+    # A stale binary built before the rebrand talks to the wrong socket dir and can bring back
+    # the boot hang, so insist on the rebranded paths.
+    if REBRAND_MARK not in ptracer_bytes:
+        sys.exit("libzygisk_ptrace.so does not use the rezygisk-zn path (stale build?)")
+    if REBRAND_MARK not in daemon_bytes:
+        sys.exit("zygiskd does not use the rezygisk-zn path (stale build?)")
+
+    lkm_bytes = Path(lkm_path).read_bytes()
+    if not is_aarch64_elf(lkm_bytes):
+        sys.exit("zn_spoof.ko must be an aarch64 ELF")
+
+    with zipfile.ZipFile(rz_path) as rz, zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as out:
+        entries = {i.filename: i for i in rz.infolist()}
+        assert entries.get("module.prop") and b"id=rezygisk" in rz.read("module.prop"), "not a ReZygisk release"
+
+        written = {}
+        for name, info in entries.items():
+            base = name[:-7] if name.endswith(".sha256") else name
+            if base.startswith("webroot/"):
+                continue
+            if DROPPED.match(base) or (name.endswith(".sha256") and base in PATCHERS):
+                continue
+
+            data = rz.read(name)
+            if name in PATCHERS:
+                data = PATCHERS[name](data.decode()).encode()
+                written[name + ".sha256"] = sha(data)
+            written[name] = data
+
+        loader_name = "lib/arm64-v8a/libzygisk_zn.so"
+        written[loader_name] = loader_bytes
+        written[loader_name + ".sha256"] = sha(loader_bytes)
+
+        ptracer_name = "lib/arm64-v8a/libzygisk_ptrace.so"
+        assert ptracer_name in entries, "ReZygisk release has no arm64 ptracer"
+        written[ptracer_name] = ptracer_bytes
+        written[ptracer_name + ".sha256"] = sha(ptracer_bytes)
+
+        # The upstream release's arm64 libzygisk.so hardcodes /data/adb/rezygisk, but
+        # our daemon/ptracer/loader use the rebranded /data/adb/rezygisk-zn. Zygote must
+        # run OUR rebuilt libzygisk.so or it talks to a stale socket (EACCES).
+        zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
+        if zygisk_so:
+            zb = Path(zygisk_so).read_bytes()
+            if not is_aarch64_elf(zb):
+                sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
+            if REBRAND_MARK not in zb:
+                sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
+            written["lib/arm64-v8a/libzygisk.so"] = zb
+            written["lib/arm64-v8a/libzygisk.so.sha256"] = sha(zb)
+        elif REBRAND_MARK not in rz.read("lib/arm64-v8a/libzygisk.so"):
+            sys.exit("the release's libzygisk.so hardcodes /data/adb/rezygisk (zygote would hit a stale "
+                     "socket): set ZYGISK_SO_ARM64 to your rebuilt arm64 libzygisk.so")
+
+        daemon_name = "bin/arm64-v8a/zygiskd"
+        assert daemon_name in entries, "ReZygisk release has no arm64 zygiskd"
+        written[daemon_name] = daemon_bytes
+        written[daemon_name + ".sha256"] = sha(daemon_bytes)
+
+        lkm_name = "zn_spoof.ko"
+        written[lkm_name] = lkm_bytes
+        written[lkm_name + ".sha256"] = sha(lkm_bytes)
+
+        written["webroot/"] = b""
+        for source in sorted(WEBROOT.rglob("*")):
+            if source.is_dir():
+                continue
+            rel = source.relative_to(WEBROOT).as_posix()
+            name = f"webroot/{rel}"
+            data = source.read_bytes() if source.is_file() else b""
+            written[name] = data
+            written[name + ".sha256"] = sha(data)
+
+        for name, data in written.items():
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            if name.endswith("/"):
+                info.external_attr = (0o40775 << 16) | 0x10
+            else:
+                src = entries.get(name)
+                info.external_attr = src.external_attr if src else (0o100644 << 16)
+            info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
+            out.writestr(info, data)
+
+    print(f"wrote {out_path}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 7:
+        sys.exit(__doc__)
+    main(*sys.argv[1:])

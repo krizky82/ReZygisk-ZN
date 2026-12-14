@@ -1,0 +1,21 @@
+# Track only our own sources; clones, builds and binaries stay out.
+/*
+!/.gitignore
+!/combined/
+!/stealth-lkm/
+!/docs/
+!/HYOS_DEBUG_FINDINGS.txt
+!/SOURCE_AUDIT.txt
+!/test/
+__pycache__/
+combined/out/
+*.ko
+*.o
+*.mod
+*.mod.c
+modules.order
+Module.symvers
+test/*.so
+test/sandbox_exec
+test/zn1
+.*.cmd
