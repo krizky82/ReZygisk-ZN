@@ -26,12 +26,36 @@ for f in /data/adb/modules/*/zn_modules.txt; do
   id=$(/system/bin/basename "$dir")
   name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
   [ -n "$name" ] || name="$id"
+  ver=$(/system/bin/grep -m1 '^version=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
   rules=$(/system/bin/cat "$f" | /system/bin/tr '\n' ';' | /system/bin/tr -d '"\\')
   dis=0
   [ -f "$dir/disable" ] && dis=1
-  zn="$zn{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"rules\":\"$(clean "$rules")\",\"disabled\":$dis},"
+  zn="$zn{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"version\":\"$(clean "$ver")\",\"rules\":\"$(clean "$rules")\",\"disabled\":$dis},"
 done
 zn=${zn%,}
+
+zygisk=''
+for f in /data/adb/modules/*/zygisk/arm64-v8a.so; do
+  [ -f "$f" ] || continue
+  dir=$(/system/bin/dirname "$(/system/bin/dirname "$f")")
+  id=$(/system/bin/basename "$dir")
+  case "$id" in rezygisk|rezygisk-zn) continue ;; esac
+  name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  [ -n "$name" ] || name="$id"
+  ver=$(/system/bin/grep -m1 '^version=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  dis=0
+  [ -f "$dir/disable" ] && dis=1
+  zygisk="$zygisk{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"version\":\"$(clean "$ver")\",\"disabled\":$dis},"
+done
+zygisk=${zygisk%,}
+
+zn_status='{}'
+if [ -s /data/adb/rezygisk-zn/zn_status.json ]; then
+  zs=$(/system/bin/cat /data/adb/rezygisk-zn/zn_status.json 2>/dev/null)
+  case "$zs" in
+    '{'*'}') zn_status=$zs ;;
+  esac
+fi
 
 lkm=0
 if /system/bin/grep -q '^zn_spoof ' /proc/modules 2>/dev/null; then lkm=1; fi
@@ -79,6 +103,6 @@ if [ -f "$MOD/skip_hyos" ]; then skip_hyos=1; fi
 auto_safe_mode=0
 if [ -f "$MOD/.auto_safe_mode" ]; then auto_safe_mode=1; fi
 
-printf '{"state":%s,"version":"%s","kernel":"%s","android":"%s","zn":[%s],"lkm":%s,"lkm_enabled":%s,"lkm_err":"%s","susfs_supported":%s,"susfs_enabled":%s,"susfs":"%s","flag":%s,"skip_hyos":%s,"auto_safe_mode":%s}\n' \
+printf '{"state":%s,"version":"%s","kernel":"%s","android":"%s","zygisk":[%s],"zn":[%s],"zn_status":%s,"lkm":%s,"lkm_enabled":%s,"lkm_err":"%s","susfs_supported":%s,"susfs_enabled":%s,"susfs":"%s","flag":%s,"skip_hyos":%s,"auto_safe_mode":%s}\n' \
   "$state" "$(clean "$version")" "$(clean "$kernel")" "$(clean "$android")" \
-  "$zn" "$lkm" "$lkm_enabled" "$(clean "$lkm_err")" "$susfs_supported" "$susfs_enabled" "$(clean "$susfs")" "$flag" "$skip_hyos" "$auto_safe_mode"
+  "$zygisk" "$zn" "$zn_status" "$lkm" "$lkm_enabled" "$(clean "$lkm_err")" "$susfs_supported" "$susfs_enabled" "$(clean "$susfs")" "$flag" "$skip_hyos" "$auto_safe_mode"

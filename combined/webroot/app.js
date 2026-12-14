@@ -78,7 +78,12 @@ function mock(command) {
       version: "v1.0.0 + ZN",
       kernel: "6.12.92-android16",
       android: "16",
-      zn: [{ id: "zygisk_lsposed", name: "LSPosed", rules: "path=/system_ext/bin/hyos_spawner companion zygisk/arm64-v8a.so;name=artd companion zygisk/arm64-v8a.so" }],
+      zygisk: [
+        { id: "zygisk_lsposed", name: "LSPosed", version: "v1.10.1", disabled: 0 },
+        { id: "zygisk-sui", name: "Zygisk - Sui", version: "v13.6.0", disabled: 0 },
+      ],
+      zn: [{ id: "zygisk_lsposed", name: "LSPosed", version: "v1.10.1", rules: "path=/system_ext/bin/hyos_spawner companion zygisk/arm64-v8a.so;name=artd companion zygisk/arm64-v8a.so", disabled: 0 }],
+      zn_status: { zygisk_lsposed: { ok: 1, detail: "api 4" } },
       lkm: 1,
       lkm_enabled: 1,
       susfs_supported: 1,
@@ -299,17 +304,52 @@ function renderModules() {
   const zNames = new Set();
   Object.values(zygisk).forEach((d) => ((d && d.modules) || []).forEach((name) => zNames.add(name)));
 
-  const zCard = card(`Zygisk modules (${zNames.size})`);
-  if (!zNames.size) zCard.append(el("div", "empty", "No Zygisk modules loaded."));
-  [...zNames].forEach((name) => zCard.append(row("◆", name, "Zygisk API", "ZYG", "")));
+  const zList = Array.isArray(data?.zygisk) && data.zygisk.length
+    ? data.zygisk
+    : [...zNames].map((id) => ({ id, name: id, version: "", disabled: 0 }));
+
+  const zCard = card(`Zygisk modules (${zList.length})`);
+  if (!zList.length) zCard.append(el("div", "empty", "No Zygisk modules loaded."));
+  zList.forEach((mod) => {
+    const loaded = zNames.has(mod.id);
+    const meta = mod.version ? `Zygisk API · ${mod.version}` : "Zygisk API";
+    const badgeText = mod.disabled === 1 ? "disabled" : (loaded ? "loaded" : "ZYG");
+    const badgeCls = mod.disabled === 1 ? "" : (loaded ? "on" : "");
+    const line = row("◆", mod.name || mod.id, meta, badgeText, badgeCls);
+    if (SAFE_ID.test(String(mod.id || "")) && mod.id !== "rezygisk-zn") {
+      const label = el("label", "switch");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = mod.disabled !== 1;
+      input.dataset.modToggle = mod.id;
+      label.append(input, el("span", "track"));
+      line.append(label);
+    }
+    zCard.append(line);
+  });
   pageNode.append(zCard);
 
+  const znStatuses = data?.zn_status || {};
   const znCard = card(`Zygisk Next API modules (${data?.zn?.length || 0})`);
   if (!data?.zn?.length) znCard.append(el("div", "empty", "No ZN modules declared."));
   (data?.zn || []).forEach((mod) => {
     const parsed = parseRules(mod.rules);
-    const meta = parsed.targets.length ? `Targets: ${parsed.targets.join(", ")}` : "No targets declared";
-    const line = row("◇", mod.name, meta, mod.disabled === 1 ? "disabled" : (parsed.companion ? "companion" : "ZN"), mod.disabled === 1 ? "" : "zn");
+    const st = znStatuses[mod.id];
+    const parts = [];
+    if (mod.version) parts.push(mod.version);
+    if (st && st.detail) parts.push(st.ok === 1 ? st.detail : `Error: ${st.detail}`);
+    parts.push(parsed.targets.length ? `Targets: ${parsed.targets.join(", ")}` : "No targets declared");
+    let badgeText = mod.disabled === 1 ? "disabled" : (parsed.companion ? "companion" : "ZN");
+    let badgeCls = mod.disabled === 1 ? "" : "zn";
+    if (mod.disabled !== 1 && st) {
+      if (st.ok === 0) {
+        badgeText = "error";
+        badgeCls = "off";
+      } else if (st.ok === 1) {
+        badgeCls = "on";
+      }
+    }
+    const line = row("◇", mod.name || mod.id, parts.join(" · "), badgeText, badgeCls);
     if (SAFE_ID.test(String(mod.id || ""))) {
       const label = el("label", "switch");
       const input = el("input");
@@ -321,7 +361,7 @@ function renderModules() {
     }
     znCard.append(line);
   });
-  if (data?.zn?.length) znCard.append(el("div", "card-sub", "Module toggles take effect after a reboot."));
+  if (zList.length || data?.zn?.length) znCard.append(el("div", "card-sub", "Module toggles take effect after a reboot."));
   pageNode.append(znCard);
   return pageNode;
 }
