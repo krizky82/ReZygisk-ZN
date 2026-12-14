@@ -693,3 +693,6 @@ bootfix22: (daemon) a dead ZN companion is respawned on the next connect (librar
 - Daemon: StartZnCompanion/RequestZnCompanionSocket now reject peers with uid >= 10000; RegisterZnChannel requires uid 0 (SO_PEERCRED).
 - Broker: slots carry an owner pid; broker sweeps every 2 s, reclaiming result slots (3/4) whose owner died and slots stuck in "filling" (1) for >=3 sweeps.
 - Still by design: shm table is writable by app children until released (broker copies+validates, daemon verifies listener owner pid).
+
+## bootfix24
+- Rust port step 6: RegisterZnChannel and RequestZnCompanionConnect handled in zygiskd-rs (zn_handlers.rs); C keeps spawn/respawn via callback. Needs reboot test: LSPosed loads, app-child companion connect (broker) still works.
