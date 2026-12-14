@@ -27,7 +27,7 @@ function logError(message) {
   const safe = String(message).replace(/[^A-Za-z0-9 _.,:|()\/\-]/g, "_").slice(0, 400);
   if (typeof ksu !== "undefined") {
     try {
-      ksu.exec(`printf '%s\\n' "${safe}" >> /data/adb/modules/rezygisk-zn/webui_error.log`, "{}", "errcb");
+      ksu.exec(`printf '%s\\n' "${safe}" >> ${MOD}/webui_error.log && /system/bin/tail -n 100 ${MOD}/webui_error.log > ${MOD}/webui_error.log.tmp && /system/bin/mv -f ${MOD}/webui_error.log.tmp ${MOD}/webui_error.log`, "{}", "errcb");
     } catch (_) { /* nothing more we can do */ }
   }
 }
@@ -168,7 +168,9 @@ function parseRules(rules) {
   const targets = [];
   let companion = false;
   String(rules || "").split(";").filter(Boolean).forEach((rule) => {
-    const parts = rule.trim().split(/\s+/);
+    const trimmed = rule.trim();
+    if (!trimmed || trimmed.startsWith("#")) return;
+    const parts = trimmed.split(/\s+/);
     if (!parts.length) return;
     const kv = parts[0].split("=");
     if (kv.length > 1) targets.push(kv.slice(1).join("="));
@@ -178,16 +180,20 @@ function parseRules(rules) {
 }
 
 function statusInfo() {
-  const s = data?.state || {};
+  if (!data) {
+    return { title: "Unavailable", detail: "Could not read daemon status", cls: "warn" };
+  }
+  const s = data.state || {};
   const z64 = s.zygote?.["64"];
   const z32 = s.zygote?.["32"];
   const monitor = s.monitor?.state;
-  const znCount = data?.zn?.length || 0;
+  const znCount = data.zn?.length || 0;
   const running = monitor === "0";
   const zygotes = [z64, z32].filter((v) => typeof v === "number");
   const injected = zygotes.filter((v) => v === 1).length;
   if (running && zygotes.length && injected === zygotes.length) {
-    return { title: "Active", detail: `Zygisk and ZN loader are running · ${znCount} ZN module(s)`, cls: "ok" };
+    const znNote = data.flag === 1 ? "ZN loader disabled" : `${znCount} ZN module(s)`;
+    return { title: "Active", detail: `Zygisk and ZN loader are running · ${znNote}`, cls: "ok" };
   }
   if (running && injected > 0) {
     return { title: "Partial", detail: "Some zygote architectures are not injected", cls: "warn" };
@@ -198,16 +204,17 @@ function statusInfo() {
 function renderHome() {
   const pageNode = el("div", "page");
   const info = statusInfo();
-  const hero = el("div", "hero");
+  const hero = el("div", `hero ${info.cls}`);
   hero.append(el("div", "eyebrow", "ReZygisk + Zygisk Next API"));
   const status = el("div", "status", info.title);
   hero.append(status);
   hero.append(el("div", "detail", info.detail));
   const chips = el("div", "chips");
-  const hyos = (data?.zn || []).some((m) => String(m.rules || "").includes("hyos_spawner"));
-  const companions = (data?.zn || []).filter((m) => parseRules(m.rules).companion).length;
+  const activeZn = (data?.zn || []).filter((m) => m.disabled !== 1);
+  const hyos = data?.skip_hyos !== 1 && activeZn.some((m) => String(m.rules || "").includes("hyos_spawner"));
+  const companions = activeZn.filter((m) => parseRules(m.rules).companion).length;
   chips.append(chip("Zygisk", data?.state?.zygote?.["64"] === 1 ? "ok" : "bad"));
-  chips.append(chip("ZN loader", data?.zn?.length ? "ok" : "warn"));
+  chips.append(chip("ZN loader", data?.flag !== 1 && activeZn.length ? "ok" : "warn"));
   chips.append(chip("HyOS runtime", hyos ? "ok" : "warn"));
   chips.append(chip(`Companion ${companions}`, companions ? "ok" : "warn"));
   chips.append(chip(`Stealth module ${data?.lkm === 1 ? "on" : "off"}`, data?.lkm === 1 && data?.lkm_enabled === 1 ? "ok" : "warn"));
@@ -281,7 +288,7 @@ function renderDiagnostics() {
     const detail = ok
       ? `0 traced · 0 trace-zn · companion up · LKM ${h.lkm === 1 ? "loaded" : "off"}`
       : issues.join(" · ");
-    diagCard.append(row(ok ? "✓" : "!", "Health check", detail, ok ? "OK" : "WARN", ok ? "zn" : ""));
+    diagCard.append(row(ok ? "✓" : "!", "Health check", detail, ok ? "OK" : "WARN", ok ? "zn" : "warn"));
   }
 
   const healthBtn = el("button", "action", "Run health check");
@@ -350,7 +357,7 @@ function renderModules() {
       }
     }
     const line = row("◇", mod.name || mod.id, parts.join(" · "), badgeText, badgeCls);
-    if (SAFE_ID.test(String(mod.id || ""))) {
+    if (SAFE_ID.test(String(mod.id || "")) && mod.id !== "rezygisk-zn") {
       const label = el("label", "switch");
       const input = el("input");
       input.type = "checkbox";
@@ -472,7 +479,10 @@ function renderSettings() {
   pageNode.append(themeCard);
 
   const about = card("About");
-  about.append(row("◇", "ReZygisk + ZN", "Native Zygisk Next API loader, companion host and kernel stealth", "v1"));
+  about.append(row("◇", "ReZygisk + ZN", data?.version || "v1.0.0 + ZN", "arm64", "zn"));
+  about.append(row("ⓘ", "Description", "Standalone arm64 Zygisk implementation with a pure-Rust daemon, native Zygisk Next API v4 loader, HyperOS spawner runtime, and optional kernel stealth + SUSFS integration."));
+  about.append(row("✎", "Authors", "krizky · The PerformanC Organization (ReZygisk) · VeryBaaad (ZNNext)"));
+  about.append(row("⌘", "Source & Credits", "ReZygisk by PerformanC (github.com/PerformanC/ReZygisk) · ZNNext & HyperOS runtime reference by VeryBaaad · GPL-3.0-or-later."));
   pageNode.append(about);
   return pageNode;
 }
@@ -546,14 +556,14 @@ async function runAction(action) {
         await loadData();
         render();
         await loadDiag();
-        render();
+        if (page === "actions") render();
         break;
       case "logs-reload":
         await loadLogs();
-        render();
+        if (page === "logs") render();
         break;
       case "zn-toggle":
-        if (!data) { toast("Status unavailable"); break; }
+        if (!data) { toast("Status unavailable"); render(); break; }
         reportResult(
           await exec(data.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`),
           "ZN loader flag changed", "Failed to change the ZN loader flag");
@@ -561,7 +571,7 @@ async function runAction(action) {
         render();
         break;
       case "hyos-toggle":
-        if (!data) { toast("Status unavailable"); break; }
+        if (!data) { toast("Status unavailable"); render(); break; }
         reportResult(
           await exec(data.skip_hyos === 1 ? `/system/bin/rm -f ${MOD}/skip_hyos ${MOD}/.auto_safe_mode` : `/system/bin/touch ${MOD}/skip_hyos`),
           data.skip_hyos === 1 ? "HyperOS hooks restored (reboot to apply)" : "HyperOS hooks skipped (reboot to apply)",
@@ -583,21 +593,25 @@ async function runAction(action) {
         }
         break;
       case "lkm-toggle":
-        if (!data) { toast("Status unavailable"); break; }
+        if (!data) { toast("Status unavailable"); render(); break; }
         if (data.lkm_enabled === 1) {
-          reportResult(
-            await exec(`(! /system/bin/grep -q '^zn_spoof ' /proc/modules || /system/bin/rmmod zn_spoof) && /system/bin/touch ${MOD}/stealth_disabled`),
-            "Stealth module disabled (persistent)", "Failed to disable the stealth module");
+          const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (! /system/bin/grep -q '^zn_spoof ' /proc/modules || /system/bin/rmmod zn_spoof)`);
+          reportResult(r, "Stealth module disabled (persistent)", "Disabled for next boot (live unload failed)");
         } else {
-          reportResult(
-            await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err`),
-            "Stealth module enabled (persistent)", "Failed to enable the stealth module");
+          const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err ${MOD}/.auto_safe_mode`);
+          if (r.errno !== 0 && r.stderr) {
+            const err = String(r.stderr).trim().split("\n")[0];
+            toast(`Failed to enable stealth module: ${err}`);
+          } else {
+            reportResult(r, "Stealth module enabled (persistent)", "Failed to enable the stealth module");
+          }
         }
         await loadData();
+        await loadDiag();
         render();
         break;
       case "susfs-toggle":
-        if (!data || data.susfs_supported !== 1) { toast("SUSFS not supported"); break; }
+        if (!data || data.susfs_supported !== 1) { toast("SUSFS not supported"); render(); break; }
         reportResult(
           await exec(data.susfs_enabled === 1 ? `/system/bin/touch ${MOD}/susfs_disabled` : `/system/bin/rm -f ${MOD}/susfs_disabled`),
           data.susfs_enabled === 1 ? "SUSFS module hiding disabled (reboot to apply)" : "SUSFS module hiding enabled (reboot to apply)",
@@ -623,14 +637,14 @@ document.addEventListener("click", (event) => {
     logFilter = filter.dataset.logFilter;
     logLoaded = false;
     render();
-    loadLogs().then(render);
+    loadLogs().then(() => { if (page === "logs") render(); });
     return;
   }
   const navButton = (event.target instanceof Element ? event.target : document.body).closest("[data-page]");
   if (navButton) {
     page = navButton.dataset.page;
     render();
-    if (page === "logs" && !logLoaded) loadLogs().then(render);
+    if (page === "logs" && !logLoaded) loadLogs().then(() => { if (page === "logs") render(); });
     return;
   }
   const action = event.target instanceof Element ? event.target.closest("[data-action]") : null;
@@ -680,5 +694,5 @@ document.addEventListener("change", async (event) => {
   render();
   // Diagnostics are slower; they must never delay the first paint.
   await loadDiag();
-  render();
+  if (page === "actions") render();
 })();

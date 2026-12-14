@@ -2,7 +2,7 @@
 # Log feed for the WebUI. Argument is a fixed keyword; anything else falls back to "all".
 case "$1" in
   zn)      PAT='[VDIWEF][/ ](zygisk-zn64|zygiskd-zn-companion64|zygisk-injector64)[ :]' ;;
-  monitor) PAT='[VDIWEF]/zygisk-ptrace64[ :]' ;;
+  monitor) PAT='[VDIWEF][/ ]zygisk-ptrace64[ :]' ;;
   daemon)  PAT='[VDIWEF][/ ](zygiskd64|zygiskd-companion64|zygisk-core64)[ :]' ;;
   *)       PAT='[VDIWEF][/ ](zygisk[A-Za-z0-9_-]*|lspd|LSPosed[A-Za-z]*)[ :]' ;;
 esac

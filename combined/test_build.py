@@ -14,9 +14,9 @@ def sha(data):
     return hashlib.sha256(data).hexdigest().encode()
 
 
-def fake_elf(machine=183):
+def fake_elf(machine=183, e_type=3):
     ident = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8
-    return ident + struct.pack("<H", 2) + struct.pack("<H", machine) + b"\x00" * 4
+    return ident + struct.pack("<H", e_type) + struct.pack("<H", machine) + b"\x00" * 4
 
 
 def make_rz(path, entries):
@@ -43,7 +43,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.ptracer.write_bytes(self.ptracer_bytes)
         self.daemon_bytes = fake_elf() + b"ZN-DAEMON/data/adb/rezygisk-zn"
         self.daemon.write_bytes(self.daemon_bytes)
-        self.lkm_bytes = fake_elf() + b"ZN-LKM"
+        self.lkm_bytes = fake_elf(e_type=1) + b"ZN-LKM\x00vermagic=6.12.0 SMP preempt "
         self.lkm.write_bytes(self.lkm_bytes)
 
         prop = (
@@ -51,6 +51,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
             "name=ReZygisk\n"
             "version=v1.0.0\n"
             "versionCode=515\n"
+            "author=The PerformanC Organization\n"
             "updateJson=https://example.invalid/update.json\n"
             "description=original\n"
         )
@@ -62,7 +63,8 @@ class BuildNativeOnlyTest(unittest.TestCase):
                 b'    extract "$ZIPFILE" \'lib/arm64-v8a/libzygisk.so\' "$MODPATH/lib64" true\n'
                 b'    extract "$ZIPFILE" \'machikado.arm64\' "$MODPATH" true\n'
             ),
-            "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\nexit 0\n',
+            "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\n  chcon u:object_r:system_file:s0 $1\nexit 0\n',
+            "service.sh": b'MODDIR=${0%/*}\nexit 0\n',
             "uninstall.sh": b"set -e\nexport TMP_PATH=/data/adb/rezygisk\nrm -rf \"$TMP_PATH\"\n",
             "rezygisk.sh": b"set -e\nMODDIR=/data/adb/modules/rezygisk\ncp \"$MODDIR/module.prop.bak\" \"$MODDIR/module.prop\"\n",
             "lib/arm64-v8a/libzygisk.so": fake_elf(),
@@ -127,6 +129,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
             prop = z.read("module.prop").decode()
             self.assertIn("name=ReZygisk + ZN", prop)
+            self.assertIn("author=krizky, The PerformanC Organization (ReZygisk), VeryBaaad (ZNNext)", prop)
             self.assertNotIn("updateJson", prop)
             self.assertIn("native Zygisk Next API loader", prop)
 
@@ -156,12 +159,15 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
             self.assertIn("id=rezygisk-zn", z.read("module.prop").decode())
             self.assertIn("TMP_PATH=/data/adb/rezygisk-zn", z.read("post-fs-data.sh").decode())
+            self.assertIn("sys.boot_completed", z.read("service.sh").decode())
             self.assertIn("MODDIR=/data/adb/modules/rezygisk-zn\n", z.read("rezygisk.sh").decode())
             self.assertIn("TMP_PATH=/data/adb/rezygisk-zn\n", z.read("uninstall.sh").decode())
             self.assertIn("webroot/index.html", names)
             self.assertIn("webroot/app.js", names)
             self.assertIn("webroot/styles.css", names)
             self.assertIn("webroot/zn_status.sh", names)
+            self.assertIn("webroot/zn_diag.sh", names)
+            self.assertIn("webroot/zn_logs.sh", names)
             self.assertNotIn("webroot/js/pages/home/index.html", names)
             for entry in ("webroot/index.html", "webroot/app.js", "webroot/styles.css", "webroot/zn_status.sh"):
                 self.assertEqual(z.read(entry + ".sha256"), sha(z.read(entry)), entry)
@@ -195,7 +201,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         import os
         import shutil
 
-        raw = Path("/data/data/com.termux/files/home/zygisk-merge-clone/combined/webroot/zn_status.sh").read_text()
+        raw = (BUILD.parent / "webroot/zn_status.sh").read_text()
         raw = raw.replace("/system/bin/", str(Path(shutil.which("head")).parent) + "/")
         script = self.root / "zn_status.sh"
         script.write_text(raw)

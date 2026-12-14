@@ -13,7 +13,7 @@ kernel=$(/system/bin/uname -r 2>/dev/null)
 android=$(/system/bin/getprop ro.build.version.release 2>/dev/null)
 state='{}'
 if [ -s "$STATE" ]; then
-  s=$(/system/bin/cat "$STATE")
+  s=$(/system/bin/cat "$STATE" 2>/dev/null)
   case "$s" in
     '{'*'}') state=$s ;;
   esac
@@ -22,12 +22,12 @@ fi
 zn=''
 for f in /data/adb/modules/*/zn_modules.txt; do
   [ -f "$f" ] || continue
-  dir=$(/system/bin/dirname "$f")
-  id=$(/system/bin/basename "$dir")
+  dir=${f%/*}
+  id=${dir##*/}
   name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
   [ -n "$name" ] || name="$id"
   ver=$(/system/bin/grep -m1 '^version=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
-  rules=$(/system/bin/cat "$f" | /system/bin/tr '\n' ';' | /system/bin/tr -d '"\\')
+  rules=$(/system/bin/grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | /system/bin/tr '\n' ';' | /system/bin/tr -d '"\\')
   dis=0
   [ -f "$dir/disable" ] && dis=1
   zn="$zn{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"version\":\"$(clean "$ver")\",\"rules\":\"$(clean "$rules")\",\"disabled\":$dis},"
@@ -37,8 +37,8 @@ zn=${zn%,}
 zygisk=''
 for f in /data/adb/modules/*/zygisk/arm64-v8a.so; do
   [ -f "$f" ] || continue
-  dir=$(/system/bin/dirname "$(/system/bin/dirname "$f")")
-  id=$(/system/bin/basename "$dir")
+  dir=${f%/zygisk/arm64-v8a.so}
+  id=${dir##*/}
   case "$id" in rezygisk|rezygisk-zn) continue ;; esac
   name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
   [ -n "$name" ] || name="$id"

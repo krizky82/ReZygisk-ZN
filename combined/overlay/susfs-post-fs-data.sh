@@ -7,7 +7,7 @@ if [ -n "$MODDIR" ] && [ -d "$MODDIR" ]; then
 BOOT_COUNT_FILE="$MODDIR/.boot_attempts"
 BOOT_ATTEMPTS=0
 if [ -f "$BOOT_COUNT_FILE" ]; then
-  BOOT_ATTEMPTS=$(/system/bin/cat "$BOOT_COUNT_FILE" 2>/dev/null)
+  BOOT_ATTEMPTS=$(/system/bin/cat "$BOOT_COUNT_FILE" 2>/dev/null || true)
   case "$BOOT_ATTEMPTS" in ''|*[!0-9]*) BOOT_ATTEMPTS=0 ;; esac
 fi
 BOOT_ATTEMPTS=$((BOOT_ATTEMPTS + 1))
@@ -31,10 +31,19 @@ fi
 SUSFS_BIN=""
 SUSFS_SUB=""
 if [ -x /data/adb/ksu/bin/ksud ]; then
-  SUSFS_BIN=/data/adb/ksu/bin/ksud
-  SUSFS_SUB=susfs
-elif [ -x /data/adb/ksu/bin/ksu_susfs ]; then
-  SUSFS_BIN=/data/adb/ksu/bin/ksu_susfs
+  case "$(/data/adb/ksu/bin/ksud susfs show version 2>/dev/null | /system/bin/head -n 1)" in
+    v[0-9]*)
+      SUSFS_BIN=/data/adb/ksu/bin/ksud
+      SUSFS_SUB=susfs
+      ;;
+  esac
+fi
+if [ -z "$SUSFS_BIN" ] && [ -x /data/adb/ksu/bin/ksu_susfs ]; then
+  case "$(/data/adb/ksu/bin/ksu_susfs show version 2>/dev/null | /system/bin/head -n 1)" in
+    v[0-9]*)
+      SUSFS_BIN=/data/adb/ksu/bin/ksu_susfs
+      ;;
+  esac
 fi
 if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ]; then
   for lib in lib64/libzygisk.so lib64/libzygisk_zn.so bin/zygisk-ptrace64 bin/zygiskd64; do

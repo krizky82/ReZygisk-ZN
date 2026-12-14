@@ -86,11 +86,11 @@ static int io_return(struct kretprobe_instance *ri, struct pt_regs *regs) {
 
 static struct kretprobe io_kretprobes[] = {
   { .kp.symbol_name = "proc_tgid_io_accounting", .entry_handler = io_entry_proc,
-    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 64 },
   { .kp.symbol_name = "proc_tid_io_accounting", .entry_handler = io_entry_proc,
-    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 64 },
   { .kp.symbol_name = "do_io_accounting", .entry_handler = io_entry_do,
-    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 32 },
+    .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 64 },
 };
 
 static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
@@ -98,32 +98,38 @@ static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
 static int __init zn_spoof_init(void) {
   int registered = 0;
 
-  /* Prefer the non-static proc_* entry points; only fall back to static do_io_accounting if both fail. */
+  /* Prefer the non-static proc_* entry points; fall back to do_io_accounting if either fails. */
   for (size_t i = 0; i < 2; i++) {
     int ret = register_kretprobe(&io_kretprobes[i]);
     if (ret == 0) {
       probe_registered[i] = true;
       registered++;
     } else {
-      pr_alert("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
-               io_kretprobes[i].kp.symbol_name, ret);
+      pr_warn("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
+              io_kretprobes[i].kp.symbol_name, ret);
     }
   }
 
-  if (registered == 0) {
+  if (registered < 2) {
     int ret = register_kretprobe(&io_kretprobes[2]);
     if (ret == 0) {
+      for (size_t i = 0; i < 2; i++) {
+        if (probe_registered[i]) {
+          unregister_kretprobe(&io_kretprobes[i]);
+          probe_registered[i] = false;
+        }
+      }
       probe_registered[2] = true;
-      registered++;
+      registered = 1;
     } else {
-      pr_alert("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
-               io_kretprobes[2].kp.symbol_name, ret);
+      pr_warn("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
+              io_kretprobes[2].kp.symbol_name, ret);
     }
   }
 
   if (registered == 0) return -ENOENT;
 
-  pr_alert("%s: loaded (%d probes)\n", LOG_TAG, registered);
+  pr_debug("%s: loaded (%d probes)\n", LOG_TAG, registered);
 
   return 0;
 }
@@ -136,7 +142,7 @@ static void __exit zn_spoof_exit(void) {
     }
   }
 
-  pr_alert("%s: unloaded\n", LOG_TAG);
+  pr_debug("%s: unloaded\n", LOG_TAG);
 }
 
 module_init(zn_spoof_init);

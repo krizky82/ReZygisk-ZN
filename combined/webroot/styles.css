@@ -281,6 +281,7 @@ button { font: inherit; color: inherit; }
 
 .badge.zn { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); }
 .badge.on { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+.badge.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); }
 .badge.off { background: color-mix(in srgb, var(--bad) 13%, transparent); color: var(--bad); }
 
 .section-label {
@@ -397,6 +398,10 @@ button { font: inherit; color: inherit; }
   cursor: pointer;
   color: var(--muted);
   font-size: 10px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .nav button .ico { display: block; font-size: 18px; line-height: 1.1; }
@@ -433,33 +438,24 @@ button { font: inherit; color: inherit; }
   background: rgba(127, 127, 127, 0.12);
   user-select: text;
 }
-.nav button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .segment + .action { margin-top: 10px; }
 .action + .logview { margin-top: 10px; }
 
 /* chips inside cards sit on a light surface: use dark, readable tones */
 .card .chip { background: var(--surface-2); }
-.card .chip.ok { color: var(--ok); }
+.card .chip.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
 .card .chip.warn { color: var(--warn); }
 .card .chip.bad { color: var(--bad); }
 .card .chips { margin-top: 12px; }
-
-/* 360px-class screens: let the row wrap so the badge and switch never squeeze the title. */
-@media (max-width: 400px) {
-  .row { flex-wrap: wrap; row-gap: 8px; }
-  .row .body { flex: 1 1 140px; }
-  .row .badge, .row .switch { margin-left: auto; }
-  .glyph { width: 34px; height: 34px; }
-}
 
 /* toggle alignment: switch always pinned right, centred on the row, never wrapped alone */
 .row .switch { margin-left: auto; align-self: center; }
 .row .badge + .switch { margin-left: 0; }
 .row .badge { align-self: center; }
+
 @media (max-width: 400px) {
   .row { flex-wrap: nowrap; }
   .row .body { flex: 1 1 0; }
+  .row .badge, .row .switch { margin-left: auto; }
+  .glyph { width: 34px; height: 34px; }
 }
-
-/* ok chips in cards: same green pill as the companion badge */
-.card .chip.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }

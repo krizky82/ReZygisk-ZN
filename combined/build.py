@@ -33,10 +33,12 @@ def patch_prop(text: str) -> str:
             continue  # an update would silently drop the ZN loader
         if key == "id":
             line = "id=rezygisk-zn"
-        if key == "name":
+        elif key == "name":
             line = "name=ReZygisk + ZN"
         elif key == "version":
             line += " + ZN"
+        elif key == "author":
+            line = "author=krizky, The PerformanC Organization (ReZygisk), VeryBaaad (ZNNext)"
         elif key == "description":
             line = "description=Standalone Zygisk implementation with the native Zygisk Next API loader."
         out.append(line)
@@ -60,7 +62,7 @@ def patch_customize(text: str) -> str:
         "    if [ -n \"$LKM_VER\" ] && [ -n \"$KREL\" ] && [ \"$LKM_VER\" != \"$KREL\" ]; then\n"
         "      ui_print \"! Warning: zn_spoof.ko vermagic ($LKM_VER) differs from running kernel ($KREL)\"\n"
         "    fi\n"
-        "    if [ -r /proc/kallsyms ] && ! grep -qE ' (proc_tgid_io_accounting|do_io_accounting)$' /proc/kallsyms 2>/dev/null; then\n"
+        "    if [ -r /proc/kallsyms ] && ! grep -qE ' (proc_tgid_io_accounting|proc_tid_io_accounting|do_io_accounting)$' /proc/kallsyms 2>/dev/null; then\n"
         "      ui_print \"! Warning: kernel io accounting symbol not found in kallsyms; zn_spoof.ko may not load\"\n"
         "    fi\n"
     )
@@ -108,10 +110,11 @@ PATCHERS = {
 }
 
 
-def is_aarch64_elf(data: bytes) -> bool:
+def is_aarch64_elf(data: bytes, expected_type: int | None = None) -> bool:
     return (
         len(data) >= 20
         and data[:6] == b"\x7fELF\x02\x01"
+        and (expected_type is None or int.from_bytes(data[16:18], "little") == expected_type)
         and int.from_bytes(data[18:20], "little") == 183
     )
 
@@ -137,8 +140,8 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
         sys.exit("zygiskd does not use the rezygisk-zn path (stale build?)")
 
     lkm_bytes = Path(lkm_path).read_bytes()
-    if not is_aarch64_elf(lkm_bytes):
-        sys.exit("zn_spoof.ko must be an aarch64 ELF")
+    if not is_aarch64_elf(lkm_bytes, expected_type=1) or b"vermagic=" not in lkm_bytes:
+        sys.exit("zn_spoof.ko must be an aarch64 relocatable kernel module (ET_REL with vermagic)")
 
     tmp_out = f"{out_path}.tmp"
     try:
@@ -147,6 +150,7 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
             assert entries.get("module.prop") and b"id=rezygisk" in rz.read("module.prop"), "not a ReZygisk release"
 
             written = {}
+            patched = set()
             for name, info in entries.items():
                 base = name[:-7] if name.endswith(".sha256") else name
                 if base.startswith("webroot/"):
@@ -158,7 +162,11 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                 if name in PATCHERS:
                     data = PATCHERS[name](data.decode()).encode()
                     written[name + ".sha256"] = sha(data)
+                    patched.add(name)
                 written[name] = data
+
+            missing_patchers = sorted(set(PATCHERS) - patched)
+            assert not missing_patchers, f"ReZygisk release missing expected file(s): {', '.join(missing_patchers)}"
 
             loader_name = "lib/arm64-v8a/libzygisk_zn.so"
             written[loader_name] = loader_bytes

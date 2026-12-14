@@ -51,7 +51,7 @@ if [ -n "$log" ]; then
     /hyos: PLT hooked fork/ { fork=1 }
     /hyos: PLT hooked selinux_android_setcontext/ { setctx=1 }
     /hyos: inline hooked pthread_setname_np/ { inl=1 }
-    /direct companion \x27.*\x27 -> fd=[0-9]/ { direct++ }
+    /direct companion \047.*\047 -> fd=[0-9]/ { direct++ }
     /Failed to connect HyperOS/ { failed++ }
     /app-connect rejected/ { rejects++ }
     /\] W\/zygiskd?/ { warns++ }
@@ -69,11 +69,11 @@ DIAG_JSON=/data/adb/rezygisk-zn/diag.json
 if [ -s "$DIAG_JSON" ]; then
   dstats=$(/system/bin/awk '
     {
-      if (match($0, /"direct":[0-9]+/)) d = substr($0, RSTART+9, RLENGTH-9)
-      if (match($0, /"failed":[0-9]+/)) f = substr($0, RSTART+9, RLENGTH-9)
-      if (match($0, /"rejects":[0-9]+/)) r = substr($0, RSTART+10, RLENGTH-10)
-      if (match($0, /"respawns":[0-9]+/)) rs = substr($0, RSTART+11, RLENGTH-11)
-      if (match($0, /"busy_retries":[0-9]+/)) br = substr($0, RSTART+15, RLENGTH-15)
+      if (match($0, /"direct":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); d = v }
+      if (match($0, /"failed":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); f = v }
+      if (match($0, /"rejects":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); r = v }
+      if (match($0, /"respawns":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); rs = v }
+      if (match($0, /"busy_retries":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); br = v }
     }
     END { printf "%d %d %d %d %d\n", d+0, f+0, r+0, rs+0, br+0 }
   ' "$DIAG_JSON" 2>/dev/null)
