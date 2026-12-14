@@ -265,7 +265,7 @@ function renderModules() {
   (data?.zn || []).forEach((mod) => {
     const parsed = parseRules(mod.rules);
     const meta = parsed.targets.length ? `Targets: ${parsed.targets.join(", ")}` : "No targets declared";
-    const line = row("◇", mod.name, meta, mod.disabled === 1 ? "disabled" : (parsed.companion ? "companion" : "ZN"), mod.disabled === 1 ? "" : (parsed.companion ? "on" : "zn"));
+    const line = row("◇", mod.name, meta, mod.disabled === 1 ? "disabled" : (parsed.companion ? "companion" : "ZN"), mod.disabled === 1 ? "" : "zn");
     if (SAFE_ID.test(String(mod.id || ""))) {
       const label = el("label", "switch");
       const input = el("input");
