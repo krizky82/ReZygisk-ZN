@@ -138,7 +138,9 @@ static void zero_tracerpid_line(struct seq_file *m) {
   start = memchr(buf, 'T', m->count);
   while (start) {
     size_t remaining = m->count - (size_t)(start - buf);
-    if (remaining >= needle_len && memcmp(start, needle, needle_len) == 0) break;
+    if ((start == buf || start[-1] == '\n') &&
+        remaining >= needle_len && memcmp(start, needle, needle_len) == 0)
+      break;
     start = memchr(start + 1, 'T', remaining - 1);
   }
   if (!start) return;
