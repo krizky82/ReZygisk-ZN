@@ -65,6 +65,9 @@ def patch_customize(text: str) -> str:
         "    if [ -r /proc/kallsyms ] && ! grep -qE ' (proc_tgid_io_accounting|proc_tid_io_accounting|do_io_accounting)$' /proc/kallsyms 2>/dev/null; then\n"
         "      ui_print \"! Warning: kernel io accounting symbol not found in kallsyms; zn_spoof.ko may not load\"\n"
         "    fi\n"
+        "    if [ -r /proc/kallsyms ] && ! grep -qE ' proc_pid_status$' /proc/kallsyms 2>/dev/null; then\n"
+        "      ui_print \"! Warning: proc_pid_status not found in kallsyms; TracerPid hiding will not load\"\n"
+        "    fi\n"
     )
     return text.replace(lib_line, lib_line + zn_line + lkm_line, 1)
 
