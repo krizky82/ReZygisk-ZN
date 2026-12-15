@@ -2,6 +2,15 @@
 #include <linux/kprobes.h>
 #include <linux/seq_file.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/binfmts.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/poll.h>
+#include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <linux/spinlock.h>
+#include <linux/pid.h>
 #include <linux/string.h>
 #include <linux/array_size.h>
 #include <linux/cred.h>
@@ -82,7 +91,6 @@ static int io_return(struct kretprobe_instance *ri, struct pt_regs *regs) {
 
   if (!READ_ONCE(enabled) || regs_return_value(regs) != 0) return 0;
   if (!task || !m || !m->buf || !m->count || seq_has_overflowed(m)) return 0;
-  if (!should_spoof_task(task)) return 0;
 
   if (m->size <= len) return 0;
 
@@ -183,6 +191,230 @@ static struct kretprobe status_kretprobe = {
 };
 static bool status_probe_registered;
 
+/* --- Kernel exec trigger (/dev/zn_exec) -----------------------------------
+ * Replaces PTRACE_SEIZE on init (pid 1): when an init child execs app_process64
+ * or a registered ZN target, stop it with SIGSTOP before userspace runs and
+ * hand (pid, filename) to zygisk-ptrace64 monitor via /dev/zn_exec.
+ * If no monitor has /dev/zn_exec open, the probe is a lock-free no-op.
+ */
+
+#define ZN_EXEC_MAX_TARGETS 64
+#define ZN_EXEC_PATH_MAX    256
+#define ZN_EXEC_QUEUE_SIZE  32
+
+struct zn_exec_rule {
+  bool by_name;
+  char value[ZN_EXEC_PATH_MAX];
+};
+
+struct zn_exec_event {
+  s32 pid;
+  char path[ZN_EXEC_PATH_MAX];
+};
+
+static DEFINE_SPINLOCK(exec_lock);
+static DECLARE_WAIT_QUEUE_HEAD(exec_wq);
+static atomic_t exec_monitor_open = ATOMIC_INIT(0);
+
+static struct zn_exec_rule exec_rules[ZN_EXEC_MAX_TARGETS];
+static size_t exec_rule_count;
+
+static struct zn_exec_event exec_queue[ZN_EXEC_QUEUE_SIZE];
+static unsigned int exec_q_head;
+static unsigned int exec_q_tail;
+
+static bool exec_matches_locked(const char *filename) {
+  const char *slash, *base;
+  size_t i;
+
+  if (!filename || !filename[0]) return false;
+  if (strcmp(filename, "/system/bin/app_process64") == 0) return true;
+
+  slash = strrchr(filename, '/');
+  base = slash ? slash + 1 : filename;
+
+  for (i = 0; i < exec_rule_count; i++) {
+    if (exec_rules[i].by_name) {
+      if (strcmp(base, exec_rules[i].value) == 0) return true;
+    } else {
+      if (strcmp(filename, exec_rules[i].value) == 0) return true;
+    }
+  }
+  return false;
+}
+
+static int finalize_exec_pre(struct kprobe *p, struct pt_regs *regs) {
+  struct linux_binprm *bprm;
+  struct task_struct *parent;
+  const char *filename;
+  unsigned long flags;
+  unsigned int next_head;
+  bool matched = false;
+  bool queued = false;
+
+  if (!atomic_read(&exec_monitor_open)) return 0;
+
+  /* Only intercept direct children of init (pid 1), matching PTRACE_O_TRACEFORK on init. */
+  rcu_read_lock();
+  parent = rcu_dereference(current->real_parent);
+  if (!parent || task_tgid_nr(parent) != 1) {
+    rcu_read_unlock();
+    return 0;
+  }
+  rcu_read_unlock();
+
+  bprm = (struct linux_binprm *)regs->regs[0];
+  if (!bprm || !bprm->filename) return 0;
+  filename = bprm->filename;
+
+  spin_lock_irqsave(&exec_lock, flags);
+  if (atomic_read(&exec_monitor_open) && exec_matches_locked(filename)) {
+    matched = true;
+    next_head = (exec_q_head + 1) % ZN_EXEC_QUEUE_SIZE;
+    if (next_head != exec_q_tail) {
+      exec_queue[exec_q_head].pid = task_tgid_nr(current);
+      strscpy(exec_queue[exec_q_head].path, filename, ZN_EXEC_PATH_MAX);
+      exec_q_head = next_head;
+      queued = true;
+    }
+  }
+  spin_unlock_irqrestore(&exec_lock, flags);
+
+  if (matched && queued) {
+    send_sig(SIGSTOP, current, 1);
+    wake_up_interruptible(&exec_wq);
+  }
+
+  return 0;
+}
+
+static struct kprobe exec_kprobe = {
+  .symbol_name = "finalize_exec",
+  .pre_handler = finalize_exec_pre,
+};
+static bool exec_probe_registered;
+
+static int zn_exec_open(struct inode *inode, struct file *file) {
+  if (!uid_eq(current_euid(), GLOBAL_ROOT_UID)) return -EPERM;
+  if (atomic_cmpxchg(&exec_monitor_open, 0, 1) != 0) return -EBUSY;
+  return 0;
+}
+
+static int zn_exec_release(struct inode *inode, struct file *file) {
+  unsigned long flags;
+  s32 pending[ZN_EXEC_QUEUE_SIZE];
+  size_t count = 0, i;
+
+  atomic_set(&exec_monitor_open, 0);
+
+  spin_lock_irqsave(&exec_lock, flags);
+  while (exec_q_tail != exec_q_head && count < ZN_EXEC_QUEUE_SIZE) {
+    pending[count++] = exec_queue[exec_q_tail].pid;
+    exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
+  }
+  exec_rule_count = 0;
+  spin_unlock_irqrestore(&exec_lock, flags);
+
+  /* Resume any tasks that were stopped right before the monitor exited. */
+  rcu_read_lock();
+  for (i = 0; i < count; i++) {
+    struct task_struct *t = pid_task(find_vpid(pending[i]), PIDTYPE_PID);
+    if (t) send_sig(SIGCONT, t, 1);
+  }
+  rcu_read_unlock();
+
+  return 0;
+}
+
+static ssize_t zn_exec_read(struct file *file, char __user *ubuf, size_t len, loff_t *ppos) {
+  struct zn_exec_event ev;
+  unsigned long flags;
+  bool got = false;
+
+  if (len < sizeof(ev)) return -EINVAL;
+
+  for (;;) {
+    spin_lock_irqsave(&exec_lock, flags);
+    if (exec_q_tail != exec_q_head) {
+      ev = exec_queue[exec_q_tail];
+      exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
+      got = true;
+    }
+    spin_unlock_irqrestore(&exec_lock, flags);
+
+    if (got) break;
+    if (file->f_flags & O_NONBLOCK) return -EAGAIN;
+    if (wait_event_interruptible(exec_wq, exec_q_tail != exec_q_head))
+      return -ERESTARTSYS;
+  }
+
+  if (copy_to_user(ubuf, &ev, sizeof(ev))) return -EFAULT;
+  return (ssize_t)sizeof(ev);
+}
+
+static ssize_t zn_exec_write(struct file *file, const char __user *ubuf, size_t len, loff_t *ppos) {
+  char *kbuf, *p, *line;
+  struct zn_exec_rule *new_rules;
+  size_t new_count = 0;
+  unsigned long flags;
+
+  if (len > 16384) return -EINVAL;
+  kbuf = memdup_user_nul(ubuf, len);
+  if (IS_ERR(kbuf)) return PTR_ERR(kbuf);
+
+  new_rules = kcalloc(ZN_EXEC_MAX_TARGETS, sizeof(*new_rules), GFP_KERNEL);
+  if (!new_rules) {
+    kfree(kbuf);
+    return -ENOMEM;
+  }
+
+  p = kbuf;
+  while ((line = strsep(&p, "\n")) != NULL && new_count < ZN_EXEC_MAX_TARGETS) {
+    if ((line[0] == 'N' || line[0] == 'P') && line[1] == ':' && line[2] != '\0') {
+      new_rules[new_count].by_name = (line[0] == 'N');
+      strscpy(new_rules[new_count].value, line + 2, ZN_EXEC_PATH_MAX);
+      new_count++;
+    }
+  }
+
+  spin_lock_irqsave(&exec_lock, flags);
+  memcpy(exec_rules, new_rules, new_count * sizeof(*new_rules));
+  exec_rule_count = new_count;
+  spin_unlock_irqrestore(&exec_lock, flags);
+
+  kfree(new_rules);
+  kfree(kbuf);
+  return (ssize_t)len;
+}
+
+static __poll_t zn_exec_poll(struct file *file, poll_table *wait) {
+  unsigned long flags;
+  __poll_t mask = 0;
+
+  poll_wait(file, &exec_wq, wait);
+  spin_lock_irqsave(&exec_lock, flags);
+  if (exec_q_tail != exec_q_head) mask |= EPOLLIN | EPOLLRDNORM;
+  spin_unlock_irqrestore(&exec_lock, flags);
+  return mask;
+}
+
+static const struct file_operations zn_exec_fops = {
+  .owner   = THIS_MODULE,
+  .open    = zn_exec_open,
+  .release = zn_exec_release,
+  .read    = zn_exec_read,
+  .write   = zn_exec_write,
+  .poll    = zn_exec_poll,
+};
+
+static struct miscdevice zn_exec_dev = {
+  .minor = MISC_DYNAMIC_MINOR,
+  .name  = "zn_exec",
+  .fops  = &zn_exec_fops,
+  .mode  = 0600,
+};
+static bool exec_dev_registered;
+
 static struct kretprobe io_kretprobes[] = {
   { .kp.symbol_name = "proc_tgid_io_accounting", .entry_handler = io_entry_proc,
     .handler = io_return, .data_size = sizeof(struct io_args), .maxactive = 64 },
@@ -236,6 +468,24 @@ static int __init zn_spoof_init(void) {
     }
   }
 
+  {
+    int ret = register_kprobe(&exec_kprobe);
+    if (ret == 0) {
+      exec_probe_registered = true;
+      ret = misc_register(&zn_exec_dev);
+      if (ret == 0) {
+        exec_dev_registered = true;
+        registered++;
+      } else {
+        pr_warn("%s: misc_register zn_exec failed: %d\n", LOG_TAG, ret);
+        unregister_kprobe(&exec_kprobe);
+        exec_probe_registered = false;
+      }
+    } else {
+      pr_warn("%s: register_kprobe finalize_exec failed: %d\n", LOG_TAG, ret);
+    }
+  }
+
   if (registered == 0) return -ENOENT;
 
   pr_debug("%s: loaded (%d probes)\n", LOG_TAG, registered);
@@ -244,6 +494,15 @@ static int __init zn_spoof_init(void) {
 }
 
 static void __exit zn_spoof_exit(void) {
+  if (exec_dev_registered) {
+    misc_deregister(&zn_exec_dev);
+    exec_dev_registered = false;
+  }
+  if (exec_probe_registered) {
+    unregister_kprobe(&exec_kprobe);
+    exec_probe_registered = false;
+  }
+
   for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
     if (probe_registered[i]) {
       unregister_kretprobe(&io_kretprobes[i]);

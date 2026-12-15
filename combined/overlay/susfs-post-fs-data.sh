@@ -57,6 +57,7 @@ if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ]; then
     fi
   done
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$MODDIR" 2>/dev/null || true
+  [ -e /dev/zn_exec ] && $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path /dev/zn_exec 2>/dev/null || true
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB enable_avc_log_spoofing 1 2>/dev/null || true
 fi
