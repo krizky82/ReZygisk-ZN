@@ -16,22 +16,27 @@ if [ "$BOOT_ATTEMPTS" -ge 3 ]; then
   /system/bin/touch "$MODDIR/skip_hyos" "$MODDIR/stealth_disabled" "$MODDIR/.auto_safe_mode" 2>/dev/null || true
 fi
 
+# Bound every external call so a hung ksud/susfs can never stall post-fs-data.
+ZN_TMO=""
+[ -x /system/bin/timeout ] && ZN_TMO="/system/bin/timeout 8"
+
 # --- kernel stealth module --------------------------------------------------
 /system/bin/rm -f "$MODDIR/.lkm_err" 2>/dev/null || true
 if [ -f "$MODDIR/zn_spoof.ko" ] && [ -x /data/adb/ksu/bin/ksud ]; then
   if [ ! -f "$MODDIR/stealth_disabled" ]; then
-    LKM_OUT=$(/data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
+    LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
       printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
     }
   fi
 fi
 # --- SUSFS / KernelSU stealth integration -----------------------------------
 # Hide this module's binaries and tree from untrusted apps, and keep the
-# relevant KernelSU hardening flags enabled on every boot.
+# relevant KernelSU hardening flags enabled on every boot (touch
+# $MODDIR/ksu_features_disabled to leave the global KernelSU features alone).
 SUSFS_BIN=""
 SUSFS_SUB=""
 if [ -x /data/adb/ksu/bin/ksud ]; then
-  case "$(/data/adb/ksu/bin/ksud susfs show version 2>/dev/null | /system/bin/head -n 1)" in
+  case "$($ZN_TMO /data/adb/ksu/bin/ksud susfs show version 2>/dev/null | /system/bin/head -n 1)" in
     v[0-9]*)
       SUSFS_BIN=/data/adb/ksu/bin/ksud
       SUSFS_SUB=susfs
@@ -39,7 +44,7 @@ if [ -x /data/adb/ksu/bin/ksud ]; then
   esac
 fi
 if [ -z "$SUSFS_BIN" ] && [ -x /data/adb/ksu/bin/ksu_susfs ]; then
-  case "$(/data/adb/ksu/bin/ksu_susfs show version 2>/dev/null | /system/bin/head -n 1)" in
+  case "$($ZN_TMO /data/adb/ksu/bin/ksu_susfs show version 2>/dev/null | /system/bin/head -n 1)" in
     v[0-9]*)
       SUSFS_BIN=/data/adb/ksu/bin/ksu_susfs
       ;;
@@ -48,18 +53,18 @@ fi
 if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ]; then
   for lib in lib64/libzygisk.so lib64/libzygisk_zn.so bin/zygisk-ptrace64 bin/zygiskd64; do
     if [ -f "$MODDIR/$lib" ]; then
-      "$SUSFS_BIN" $SUSFS_SUB add_sus_map "$MODDIR/$lib" 2>/dev/null || true
+      $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_map "$MODDIR/$lib" 2>/dev/null || true
     fi
   done
-  "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$MODDIR" 2>/dev/null || true
-  "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
-  "$SUSFS_BIN" $SUSFS_SUB enable_avc_log_spoofing 1 2>/dev/null || true
+  $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$MODDIR" 2>/dev/null || true
+  $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
+  $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB enable_avc_log_spoofing 1 2>/dev/null || true
 fi
-if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ]; then
-  /data/adb/ksu/bin/ksud feature set selinux_hide 1 2>/dev/null || true
-  /data/adb/ksu/bin/ksud feature set kernel_umount 1 2>/dev/null || true
-  /data/adb/ksu/bin/ksud feature set sulog 0 2>/dev/null || true
-  /data/adb/ksu/bin/ksud feature set adb_root 0 2>/dev/null || true
+if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ] && [ ! -f "$MODDIR/ksu_features_disabled" ]; then
+  $ZN_TMO /data/adb/ksu/bin/ksud feature set selinux_hide 1 2>/dev/null || true
+  $ZN_TMO /data/adb/ksu/bin/ksud feature set kernel_umount 1 2>/dev/null || true
+  $ZN_TMO /data/adb/ksu/bin/ksud feature set sulog 0 2>/dev/null || true
+  $ZN_TMO /data/adb/ksu/bin/ksud feature set adb_root 0 2>/dev/null || true
 fi
 fi
 # ---------------------------------------------------------------------------

@@ -44,9 +44,8 @@ LOGDIR=/data/adb/lspd/log
 log=$(/system/bin/ls -t "$LOGDIR"/verbose_*.log 2>/dev/null | /system/bin/head -n 1)
 broker=0; fork=0; setctx=0; inl=0; direct=0; failed=0; rejects=0; warns=0; errs=0
 respawns=0; busy_retries=0
-if [ -n "$log" ]; then
-  # Single pass over the verbose log for HyOS hook state and log warnings/errors.
-  stats=$(/system/bin/awk '
+scan_log() {
+  /system/bin/awk '
     /hyos: companion broker up/ { broker=1 }
     /hyos: PLT hooked fork/ { fork=1 }
     /hyos: PLT hooked selinux_android_setcontext/ { setctx=1 }
@@ -57,10 +56,25 @@ if [ -n "$log" ]; then
     /\] W\/zygiskd?/ { warns++ }
     /\] E\/zygiskd?/ { errs++ }
     END { printf "%d %d %d %d %d %d %d %d %d\n", broker+0, fork+0, setctx+0, inl+0, direct+0, failed+0, rejects+0, warns+0, errs+0 }
-  ' "$log" 2>/dev/null)
+  '
+}
+if [ -n "$log" ]; then
+  # Single pass over the verbose log for HyOS hook state and log warnings/errors.
+  stats=$(scan_log < "$log" 2>/dev/null)
   if [ -n "$stats" ]; then
     set -- $stats
     broker=$1; fork=$2; setctx=$3; inl=$4; direct=$5; failed=$6; rejects=$7; warns=$8; errs=$9
+  fi
+fi
+# The verbose log rolls over: if it no longer shows the hooks, look at the live logcat too.
+if [ "$broker$fork$setctx$inl" != "1111" ]; then
+  lstats=$(/system/bin/logcat -d -v threadtime -t 6000 2>/dev/null | $G -a 'hyos:' | scan_log 2>/dev/null)
+  if [ -n "$lstats" ]; then
+    set -- $lstats
+    [ "$1" = 1 ] && broker=1
+    [ "$2" = 1 ] && fork=1
+    [ "$3" = 1 ] && setctx=1
+    [ "$4" = 1 ] && inl=1
   fi
 fi
 
