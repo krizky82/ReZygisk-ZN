@@ -268,6 +268,20 @@ function renderDiagnostics() {
   diagCard.append(row("!", "Daemon log", `${c.warns ?? 0} warnings · ${c.errors ?? 0} errors this boot`));
   if (diag.monitor) {
     const m = diag.monitor;
+    const isKexec = m.mode === "kexec";
+    if (m.mode) {
+      const pendingPtrace = isKexec && data?.lkm_enabled === 0;
+      const modeDetail = isKexec
+        ? (pendingPtrace ? "Kernel exec trigger (ptrace after reboot)" : "Kernel exec trigger (/dev/zn_exec · init untouched)")
+        : "Ptrace fallback (init traced)";
+      diagCard.append(row(
+        "◈",
+        "Monitor mode",
+        modeDetail,
+        isKexec ? "kexec" : "ptrace",
+        isKexec ? "on" : "warn",
+      ));
+    }
     const to = m.timeouts > 0 ? ` · ${m.timeouts} timeouts` : "";
     diagCard.append(row(
       "⏱",
@@ -294,6 +308,10 @@ function renderDiagnostics() {
   const healthBtn = el("button", "action", "Run health check");
   healthBtn.dataset.action = "diag-refresh";
   diagCard.append(healthBtn);
+
+  const copyBtn = el("button", "action", "Copy diagnostics");
+  copyBtn.dataset.action = "diag-copy";
+  diagCard.append(copyBtn);
 
   const procs = Array.isArray(diag.procs) ? diag.procs : [];
   const total = procs.reduce((sum, p) => sum + (Number(p.rss_kb) || 0), 0);
@@ -542,6 +560,47 @@ function toast(message) {
   setTimeout(() => node.remove(), 2200);
 }
 
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) { /* fall back to execCommand */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function buildDiagBundle() {
+  return JSON.stringify({
+    version: data?.version || null,
+    android: data?.android || null,
+    kernel: data?.kernel || null,
+    root: data?.state?.root || null,
+    lkm: data?.lkm ?? null,
+    lkm_enabled: data?.lkm_enabled ?? null,
+    lkm_err: data?.lkm_err || null,
+    susfs: data?.susfs || null,
+    susfs_enabled: data?.susfs_enabled ?? null,
+    flags: { zn_disabled: data?.flag ?? null, skip_hyos: data?.skip_hyos ?? null, auto_safe_mode: data?.auto_safe_mode ?? null },
+    zygisk_modules: (data?.zygisk || []).map((m) => ({ id: m.id, version: m.version, disabled: m.disabled })),
+    zn_modules: (data?.zn || []).map((m) => ({ id: m.id, version: m.version, disabled: m.disabled })),
+    zn_status: data?.zn_status || {},
+    diag: diag || null,
+  }, null, 2);
+}
+
 function reportResult(result, okMessage, failMessage) {
   if (result.errno === 0) toast(okMessage);
   else toast(`${failMessage} (${result.errno === -2 ? "timed out" : `exit ${result.errno}`})`);
@@ -565,7 +624,9 @@ async function runAction(action) {
       case "zn-toggle":
         if (!data) { toast("Status unavailable"); render(); break; }
         reportResult(
-          await exec(data.flag === 1 ? `/system/bin/rm -f ${MOD}/znnext_disabled` : `/system/bin/touch ${MOD}/znnext_disabled`),
+          await exec(data.flag === 1
+            ? `/system/bin/rm -f ${MOD}/znnext_disabled && (${MOD}/bin/zygisk-ptrace64 ctl reload >/dev/null 2>&1 || true)`
+            : `/system/bin/touch ${MOD}/znnext_disabled && (${MOD}/bin/zygisk-ptrace64 ctl reload >/dev/null 2>&1 || true)`),
           "ZN loader flag changed", "Failed to change the ZN loader flag");
         await loadData();
         render();
@@ -592,11 +653,16 @@ async function runAction(action) {
           toast(ok ? "Health check passed" : "Health check found issues");
         }
         break;
+      case "diag-copy":
+        if (!diag) await loadDiag();
+        toast((await copyText(buildDiagBundle())) ? "Diagnostics copied" : "Copy failed");
+        break;
       case "lkm-toggle":
         if (!data) { toast("Status unavailable"); render(); break; }
         if (data.lkm_enabled === 1) {
           const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (! /system/bin/grep -q '^zn_spoof ' /proc/modules || /system/bin/rmmod zn_spoof)`);
-          reportResult(r, "Stealth module disabled (persistent)", "Disabled for next boot (live unload failed)");
+          if (r.errno === 0) toast("Stealth module disabled (persistent)");
+          else toast("Disabled for next boot (reboot to unload)");
         } else {
           const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err ${MOD}/.auto_safe_mode`);
           if (r.errno !== 0 && r.stderr) {
@@ -671,7 +737,9 @@ document.addEventListener("change", async (event) => {
     busy = true;
     try {
       const dir = `/data/adb/modules/${id}`;
-      const result = await exec(modInput.checked ? `/system/bin/rm -f ${dir}/disable` : `/system/bin/touch ${dir}/disable`);
+      const result = await exec(modInput.checked
+        ? `/system/bin/rm -f ${dir}/disable && (${MOD}/bin/zygisk-ptrace64 ctl reload >/dev/null 2>&1 || true)`
+        : `/system/bin/touch ${dir}/disable && (${MOD}/bin/zygisk-ptrace64 ctl reload >/dev/null 2>&1 || true)`);
       if (result.errno !== 0) toast("Failed to change the module state");
       else toast(modInput.checked ? "Module enabled (reboot to apply)" : "Module disabled (reboot to apply)");
       await loadData();

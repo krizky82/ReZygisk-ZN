@@ -254,6 +254,9 @@ button { font: inherit; color: inherit; }
 
 .row:last-child { border-bottom: 0; padding-bottom: 0; }
 .row:first-of-type { padding-top: 0; }
+.row:has(+ .action) { border-bottom: 0; padding-bottom: 6px; }
+.row + .action { margin-top: 6px; }
+.action + .row { margin-top: 12px; border-top: 1px solid var(--line); }
 
 .glyph {
   width: 38px;
