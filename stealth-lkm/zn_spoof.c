@@ -276,14 +276,15 @@ static int finalize_exec_pre(struct kprobe *p, struct pt_regs *regs) {
       strscpy(exec_queue[exec_q_head].path, filename, ZN_EXEC_PATH_MAX);
       exec_q_head = next_head;
       queued = true;
+      /* Stop under exec_lock: zn_exec_release() drains the queue under this lock before it
+       * sends SIGCONT, so a SIGSTOP sent after unlocking could land after that SIGCONT and
+       * leave the task stopped forever. */
+      send_sig(SIGSTOP, current, 1);
     }
   }
   spin_unlock_irqrestore(&exec_lock, flags);
 
-  if (matched && queued) {
-    send_sig(SIGSTOP, current, 1);
-    wake_up_interruptible(&exec_wq);
-  }
+  if (matched && queued) wake_up_interruptible(&exec_wq);
 
   return 0;
 }
