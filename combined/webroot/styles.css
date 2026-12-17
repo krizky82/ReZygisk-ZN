@@ -133,6 +133,7 @@ button { font: inherit; color: inherit; }
   box-shadow: var(--shadow);
   font-size: 18px;
   cursor: pointer;
+  font-variant-emoji: text;
 }
 
 .icon-btn:active { transform: scale(0.94); }
@@ -255,7 +256,9 @@ button { font: inherit; color: inherit; }
 .row:last-child { border-bottom: 0; padding-bottom: 0; }
 .row:first-of-type { padding-top: 0; }
 .row:has(+ .action) { border-bottom: 0; padding-bottom: 6px; }
-.row + .action { margin-top: 6px; }
+/* Margin alone (not border removal) keeps the button clear of the row's
+   divider line even where :has() isn't supported by the WebView. */
+.row + .action { margin-top: 16px; }
 .action + .row { margin-top: 12px; border-top: 1px solid var(--line); }
 
 .glyph {
@@ -267,6 +270,7 @@ button { font: inherit; color: inherit; }
   border-radius: 12px;
   background: var(--surface-2);
   font-size: 17px;
+  font-variant-emoji: text;
 }
 
 .row .body { flex: 1; min-width: 0; }
@@ -407,7 +411,7 @@ button { font: inherit; color: inherit; }
   text-overflow: ellipsis;
 }
 
-.nav button .ico { display: block; font-size: 18px; line-height: 1.1; }
+.nav button .ico { display: block; font-size: 18px; line-height: 1.1; font-variant-emoji: text; }
 .nav button[aria-current="page"] { color: var(--primary); font-weight: 600; }
 
 .toast {

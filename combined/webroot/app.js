@@ -27,7 +27,7 @@ function logError(message) {
   const safe = String(message).replace(/[^A-Za-z0-9 _.,:|()\/\-]/g, "_").slice(0, 400);
   if (typeof ksu !== "undefined") {
     try {
-      ksu.exec(`printf '%s\\n' "${safe}" >> ${MOD}/webui_error.log && /system/bin/tail -n 100 ${MOD}/webui_error.log > ${MOD}/webui_error.log.tmp && /system/bin/mv -f ${MOD}/webui_error.log.tmp ${MOD}/webui_error.log`, "{}", "errcb");
+      ksu.exec(`printf '%s\\n' "${safe}" >> ${MOD}/webui_error.log && [ "$(/system/bin/wc -c < ${MOD}/webui_error.log)" -le 16384 ] || { /system/bin/tail -n 100 ${MOD}/webui_error.log > ${MOD}/webui_error.log.tmp && /system/bin/mv -f ${MOD}/webui_error.log.tmp ${MOD}/webui_error.log; }`, "{}", "errcb");
     } catch (_) { /* nothing more we can do */ }
   }
 }
@@ -660,11 +660,11 @@ async function runAction(action) {
       case "lkm-toggle":
         if (!data) { toast("Status unavailable"); render(); break; }
         if (data.lkm_enabled === 1) {
-          const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (! /system/bin/grep -q '^zn_spoof ' /proc/modules || /system/bin/rmmod zn_spoof)`);
+          const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (${MOD}/bin/zygisk-ptrace64 ctl release-kexec >/dev/null 2>&1 || true) && for i in 1 2 3 4 5 6 7 8; do /system/bin/grep -q '^zn_spoof ' /proc/modules || break; /system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/grep -q '^zn_spoof ' /proc/modules && /system/bin/sleep 0.25; done; ! /system/bin/grep -q '^zn_spoof ' /proc/modules`);
           if (r.errno === 0) toast("Stealth module disabled (persistent)");
-          else toast("Disabled for next boot (reboot to unload)");
+          else toast("Disabled for next boot (module still in use)");
         } else {
-          const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err ${MOD}/.auto_safe_mode`);
+          const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err ${MOD}/.auto_safe_mode && (${MOD}/bin/zygisk-ptrace64 ctl acquire-kexec >/dev/null 2>&1 || true)`);
           if (r.errno !== 0 && r.stderr) {
             const err = String(r.stderr).trim().split("\n")[0];
             toast(`Failed to enable stealth module: ${err}`);

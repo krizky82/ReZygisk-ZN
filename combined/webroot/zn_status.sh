@@ -5,7 +5,10 @@ MOD=/data/adb/modules/rezygisk-zn
 STATE=/data/adb/rezygisk-zn/state.json
 
 clean() {
-  printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\'
+  case "$1" in
+    *[![:print:]]*|*'"'*|*\\*) printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 version=$(/system/bin/grep -m1 '^version=' "$MOD/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)

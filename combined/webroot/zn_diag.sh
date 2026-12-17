@@ -1,6 +1,11 @@
 #!/system/bin/sh
 # Diagnostics feed for the WebUI: processes, HyperOS hook state and log counters (read-only).
-clean() { printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\'; }
+clean() {
+  case "$1" in
+    *[![:print:]]*|*'"'*|*\\*) printf '%s' "$1" | /system/bin/tr -d '[:cntrl:]"\\' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 G=/system/bin/grep
 
 procs=''
@@ -103,6 +108,14 @@ if [ -s "$MON_JSON" ]; then
   case "$m" in
     '{'*'}') mon=$m ;;
   esac
+fi
+# The monitor only rewrites monitor_diag.json on the next traced stop event, so
+# its "mode" field can stay stale (e.g. still "kexec" long after the LKM was
+# unloaded and /dev/zn_exec disappeared). Overwrite it with the live state.
+if [ "$mon" != "null" ]; then
+  live_mode=ptrace
+  [ -e /dev/zn_exec ] && live_mode=kexec
+  mon=$(printf '%s' "$mon" | /system/bin/awk -v m="$live_mode" '{ gsub(/"mode":"(kexec|ptrace)"/, "\"mode\":\"" m "\""); print }')
 fi
 
 skip=0; [ -f /data/adb/modules/rezygisk-zn/skip_hyos ] && skip=1
