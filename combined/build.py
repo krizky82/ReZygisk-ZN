@@ -25,7 +25,26 @@ def sha(data: bytes) -> bytes:
     return hashlib.sha256(data).hexdigest().encode()
 
 
-def patch_prop(text: str) -> str:
+VERSION_RE = re.compile(rb"v\d+\.\d+\.\d+-(\d+)-([0-9a-z]+)-(?:release|debug)")
+
+
+def build_version(blobs: dict) -> tuple:
+    """The (code, hash) every native lib was stamped with; they must all agree."""
+    found = {}
+    for name, data in blobs.items():
+        m = VERSION_RE.search(data)
+        if m:
+            found[name] = m.group(0).decode()
+    if len(set(found.values())) > 1:
+        sys.exit("native libs carry different build versions (rebuild them together): "
+                 + ", ".join(f"{n}={v}" for n, v in sorted(found.items())))
+    if not found:
+        return None
+    m = VERSION_RE.search(next(iter(found.values())).encode())
+    return m.group(1).decode(), m.group(2).decode(), m.group(0).decode()
+
+
+def patch_prop(text: str, version=None) -> str:
     out = []
     for line in text.splitlines():
         key = line.split("=", 1)[0]
@@ -36,7 +55,12 @@ def patch_prop(text: str) -> str:
         elif key == "name":
             line = "name=ReZygisk + ZN"
         elif key == "version":
-            line += " + ZN"
+            if version:
+                line = f"version=v1.0.0 ({version[0]}-{version[1]}-{version[2].rsplit('-', 1)[1]}) + ZN"
+            else:
+                line += " + ZN"
+        elif key == "versionCode" and version:
+            line = f"versionCode={version[0]}"
         elif key == "author":
             line = "author=krizky, The PerformanC Organization (ReZygisk), VeryBaaad (ZNNext)"
         elif key == "description":
@@ -146,6 +170,8 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
     if not is_aarch64_elf(lkm_bytes, expected_type=1) or b"vermagic=" not in lkm_bytes:
         sys.exit("zn_spoof.ko must be an aarch64 relocatable kernel module (ET_REL with vermagic)")
 
+    version = build_version({"libzygisk_zn.so": loader_bytes, "libzygisk_ptrace.so": ptracer_bytes})
+
     tmp_out = f"{out_path}.tmp"
     try:
         with zipfile.ZipFile(rz_path) as rz, zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as out:
@@ -163,7 +189,8 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
 
                 data = rz.read(name)
                 if name in PATCHERS:
-                    data = PATCHERS[name](data.decode()).encode()
+                    text = data.decode()
+                    data = (patch_prop(text, version) if name == "module.prop" else PATCHERS[name](text)).encode()
                     written[name + ".sha256"] = sha(data)
                     patched.add(name)
                 written[name] = data
