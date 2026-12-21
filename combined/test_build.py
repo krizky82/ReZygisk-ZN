@@ -245,5 +245,49 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
 
+    def test_rule024_lib_token_wiring(self):
+        root = Path(__file__).resolve().parent.parent
+        abi = (root / "ReZygisk/loader/src/include/zn_loader_abi.h").read_text()
+        inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
+        self.assertRegex(abi, r"#define\s+ZN_PLAN_VERSION\s+2u\b")
+        self.assertIn("lib_rel[ZN_LIB_REL_MAX]", abi)
+        self.assertIn("lib_rel[ZN_LIB_REL_MAX]", inj)
+        self.assertIn("modules[i].lib_rel", inj)
+        loader = (root / "ReZygisk/loader/src/injector/zn_loader.c").read_text()
+        dc = (root / "ReZygisk/loader/src/common/daemon.c").read_text()
+        dh = (root / "ReZygisk/loader/src/include/daemon.h").read_text()
+        self.assertIn("rezygiskd_start_zn_companion(slot->id, slot->lib_fd, slot->lib_rel)", loader)
+        self.assertIn("rezygiskd_start_zn_companion(const char *id, int lib_fd, const char *lib_rel)", dh)
+        self.assertIn("write_string(fd, lib_rel ? lib_rel", dc)
+        rs = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+        self.assertIn("fn open_verified_zn_lib_exact(", rs)
+        self.assertIn("read_string(client, &mut lib_rel", rs)
+        self.assertIn("open_verified_zn_lib_exact(", rs)
+
+
+    def test_modernize_patch_hardening(self):
+        root = Path(__file__).resolve().parent.parent
+        dh = (root / "ReZygisk/loader/src/include/daemon.h").read_text()
+        zt_c = (root / "ReZygisk/loader/src/ptracer/zn_target.c").read_text()
+        zt_h = (root / "ReZygisk/loader/src/ptracer/zn_target.h").read_text()
+        inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+        zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+
+        self.assertIn("ZygoteInjected = 0,", dh)
+        self.assertIn("ReportZnStatus = 13", dh)
+
+        self.assertIn("bool zn_lib_path_ok(const char *rel)", zt_c)
+        self.assertIn("bool zn_lib_path_ok(const char *rel)", zt_h)
+        self.assertIn("if (!zn_lib_path_ok(lib_rel))", inj)
+        self.assertNotIn("if (lib_rel[0] == '/')", inj)
+
+        self.assertIn("fn valid_mns_pid(pid: u32) -> bool", dm)
+        self.assertIn("0u32.to_ne_bytes()", dm)
+
+        self.assertIn("fn decide_connect(", zh)
+        self.assertIn("write_all(client, &[0])", zh)
+
+
 if __name__ == "__main__":
     unittest.main()

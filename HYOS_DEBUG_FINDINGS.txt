@@ -701,3 +701,136 @@ bootfix22: (daemon) a dead ZN companion is respawned on the next connect (librar
 - Full audit + independent Claude Sonnet recheck: fixed stealth-lkm kretprobe rmmod NULL-deref panic & uninitialized ri->data UAF; fixed registry ring eviction, zn_handlers SO_SNDTIMEO-before-connect, MSG_CMSG_CLOEXEC, ptracer lingering trace-zn detach, monitor.c waitpid(-1)/strcat/single-datagram framing, hyos_runtime broker sweep/release/atfork, inject_zn ~1u/write_proc/SYS_mmap/leaks, elf_util stripped prefix symbolLookup (.dynsym fallback), and WebUI/build.py hardening.
 - Perf & size: entry-side LKM UID filter, stripped zn_spoof.ko (268 KB -> 27 KB), arm64-only zip (644 KB -> ~319 KB), single-pass awk in zn_diag.sh, async legacy companion spawn, sockcreate fast-path + label cache, reused maps in inject_zn.c.
 - Rust port steps 7-9: mountinfo/umount_root (mountinfo.rs), full ZN companion lifecycle/respawn (companions.rs + zn_handlers.rs, StartZnCompanion tightened to root or registered ZN target), and legacy module list + companion handlers (modules.rs). 31 unit tests passing.
+
+---
+
+## HANDOFF — RULE-009..050 clarification answers (2026-12-14)
+
+Live daemon is `ReZygisk/zygiskd-rs`; the old C `zygiskd/src/*.c` in SOURCE_AUDIT.txt is no longer authoritative.
+
+- RULE-009: INTENDED. MAX_RETRY_COUNT=5 (monitor.c:563); first call stays count=0, each later call <30s increments, `count >= 5` at :579 trips on the 6th call = 5th rapid restart. Stop on the 5th rapid restart; code already does this.
+- RULE-012: INTENDED heuristic. bootguard-service.sh:7-15 uses 200x3s=600s; slow >10min boot stays "incomplete" toward the 3-strike safe-mode threshold.
+- RULE-020: NEEDS DECISION/BUG. UpdateMountNamespace clients are uid-0 app processes pre-specialize (hook.c:192-226,1154,1189,1206), not only zygote. Daemon checks root peer (daemon_main.rs:332-334,417) but not `peer.pid == supplied pid` (:420-435).
+- RULE-021: INTENDED. registry.rs:53-84 checks live target before ppid walk and `pid == ancestor` returns true; self must pass the tree test. Upstream ZNNext agrees.
+- RULE-022: NEEDS DECISION. zn_handlers.rs:332-353 reads id then discards it; only pid tree check. No id→pid binding exists; vestigial wire field.
+- RULE-023: NEEDS DECISION. uid%100000 window is intentional multi-user policy (zn_handlers.rs:168); reserved ids aren't excluded (:177) but target-tree check limits exposure.
+- RULE-024: BUG. Non-root path drops caller fd (zn_handlers.rs:198-208) and opens first companion line with no target match (:125-153), unlike injector-matched fd (inject_zn.c:49-159,577-583).
+- RULE-025: BUG. Reject paths in companion_connect (zn_handlers.rs:452-464,458-461) write no byte; client waits full 5s (daemon.c:525-531).
+- RULE-029: BUG. Absolute library paths accepted unchecked (inject_zn.c:134-137,251-257); upstream canonicalizes and confines to module dir.
+- RULE-039: BUG. `first_process` swap(false) at daemon_main.rs:356-358 never re-armed by ZygoteRestart handler (:405-414); clean-MNS recapture skipped for restarted zygote.
+- RULE-041: INTENDED with known hole. zn_guard.c marks crashed, ok=0 and sticky diag (zn_loader.c:551-572, diag.rs:74-97); second concurrent crash runs unguarded via trylock failure (:56-60) to avoid blocking boot.
+- RULE-042: INTENDED sticky/manual policy. Three strikes writes flags (susfs-post-fs-data.sh:15-16); clean boot clears only counter (bootguard-service.sh:9-10); WebUI clears manually (app.js:637,667).
+- RULE-044: BUG. monitor.c:1380,1390,1401 ignore epoll_create1/epoll_ctl failures; START/STOP and injection silently stop.
+- RULE-048: NEEDS DECISION leaning BUG. 256 slots, prune only when full via kill(pid,0); pid reuse fooled; registry.rs:26-50 shows starttime-based fix.
+- RULE-049: split. --restart survival INTENDED (per-process once flag); validation order BUG: main.c:26-32 calls rezygiskd_zygote_restart() before parse_pid() (:34-39).
+- RULE-050: INTENDED. Failed zygote fork/exec kills zygote (monitor.c:919-943,1263-1278); native ZN target only resumes (monitor.c:882-898,1288-1299; main.c:58-61).
+
+- 2026-12-14 — Rule clarifications appended above.
+
+- 2026-12-14 — How the daemon learns the caller's program: it does not receive a program string.
+  The ptracer resolves /proc/<pid>/exe (utils.c:786-793, monitor.c:813-814) and matches zn_modules.txt
+  itself (inject_zn.c:49-159); the daemon only receives a target pid via RegisterZnChannel
+  (inject_zn.c:581-583 -> daemon.c:397-420 -> zn_handlers.rs:361-382 -> registry.rs:22-45).
+  Companion requests send only module id plus abstract listener name znt.app.<pid>.<slot>
+  (hyos_runtime.c:290-306 -> daemon.c:521-531 -> zn_handlers.rs:477-495); the daemon parses the pid
+  and checks peercred/target-tree, never an executable path. The stub select_companion_lib(rules,
+  program) at zn_handlers.rs:130-150 explicitly notes program is currently ignored. Hence RULE-024
+  cannot be enforced without sending the target/program or deriving it from /proc/<pid>/exe.
+
+- 2026-12-14 — /proc/<pid>/exe detection: verified root can readlink it on device
+  (/proc/1/exe -> /system/bin/init; zygote64 pid -> /system/bin/app_process64). The daemon's
+  Proc trait (zygiskd-rs/src/procfs.rs:3-22) currently exposes only ppid() and starttime(), so
+  no exe reader exists. A RULE-024 fix could add exe(pid) and match it against zn_modules.txt
+  after starttime validation (registry.rs:22-50); caveats: readlink races with exit and app
+  children show app_process64 until exec.
+
+- 2026-12-14 — RULE-024 workaround decision: don't make the daemon re-detect the program.
+  Preferred: carry the injector's matched library identity through the plan (add lib_rel or a
+  stable line index/hash to struct zn_module_slot, zn_loader_abi.h:22-26), pass it via the broker
+  to RequestZnCompanionConnect, and have the daemon open exactly that validated relative path.
+  The injector already matched the program at exec-stop (inject_zn.c:49-159), so this is
+  authoritative. Store the token in broker-owned state, not the app-writable brk_slot (hyos_runtime.c:114-118).
+  Fallback only: read /proc/<pid>/exe for the listener pid, validate with registry starttime
+  (registry.rs:22-50), and match name=/path= semantics; usable only after exec.
+
+- 2026-12-15 — RULE-024 lib-token fix implemented (source-level, no device install).
+  ABI: ZN_PLAN_VERSION 2, struct zn_module_slot gained lib_rel[128]; injector stores the matched
+  relative library from zn_modules.txt and copies it into the plan.
+  Loader stores it per loaded module and sends it as a third string in StartZnCompanion.
+  zygiskd-rs start_companion now requires that string and, for non-root callers, calls
+  open_verified_zn_lib_exact(), which opens only the exact companion line that matches the token
+  (rejecting absolute/../ paths, disabled/removed modules, and non-companion lines).
+  Root callers keep the supplied-fd path. No change to RequestZnCompanionConnect/HyOS broker.
+  Verification: python3 -m unittest combined.test_build -v → 5 tests OK;
+  cargo check --manifest-path ReZygisk/zygiskd-rs/Cargo.toml --tests clean;
+  loader release make OK. zygiskd release link is blocked in this Termux host (Android target
+  needs __errno/_Unwind_Resume/liblog while host cc is glibc), so no ZIP/device install done.
+
+- 2026-12-15 — Final review of RULE-024 lib-token fix: no Critical/Important findings.
+  Deferred minors: absolute library tokens still accepted by injector but rejected by daemon;
+  lib_rel truncation above 127 bytes; wiring tests are substring-only; Rust ZN_LIB_REL_MAX
+  duplicated without a cross-language assertion; legacy verified-lib helper retained for tests.
+  No further code changes were made.
+
+---
+
+## HANDOFF — audit of zygisk-modernize/analysis/zygisk/rolled-back-phase1-2.patch (2026-12-21)
+
+Source: `~/zygisk-modernize/analysis/zygisk/rolled-back-phase1-2.patch` (Phase 1 + Phase 2
+from baseline 99b520d). Audited against our current fork before applying anything.
+
+Verdict: partially correct. Apply the runtime-hardening pieces; do NOT apply the RULE-024
+rewrite from this patch.
+
+Correct / safe to adopt:
+- Explicit numeric values 0..13 in `daemon.h` (wire values unchanged).
+- RULE-029: `zn_lib_path_ok()` in the injector + reject absolute/`..` library tokens.
+- RULE-020: `valid_mns_pid()` in `daemon_main.rs` (2..=i32::MAX, reply fd 0 on reject).
+- RULE-025: reply byte 0 on every `RequestZnCompanionConnect` rejection.
+- Test pins for the above where they fit our tree.
+
+Do NOT adopt from this patch:
+- RULE-024 rewrite (`caller_program()` via `/proc/<pid>/exe` + `select_companion_lib()`).
+  Our fork already implemented the stronger library-token path (injector → plan → loader →
+  StartZnCompanion → exact `zn_modules.txt` line). The patch's approach is racy around exec,
+  can mismatch symlinked `path=` targets (its own notes admit this), and adds a readlink on
+  every companion start. Replacing ours would break function/stealth/performance.
+- Makefile `test` target as written: this tree has no `loader/tests/*.c` files and
+  `inline_hook_test.c` needs `-llog`, so the target would fail here.
+- `root_impl.rs` pure-helper refactor: behavior-neutral, no runtime benefit, adds diff risk.
+
+Note: the patch's RULE-025 still leaves framing errors (read_string failures) without a reply;
+we will keep that behavior (client times out) and fix only the decision-reject paths it targets.
+
+- 2026-12-21 — patch audit written; selective implementation follows.
+
+- 2026-12-21 — Selective patch implementation complete (no device install, no ZIP).
+  Applied: explicit wire values 0..13 in daemon.h; zn_lib_path_ok() in zn_target.c/h and
+  injector rejection of absolute/../ and over-long library tokens (closes prior truncation minor);
+  valid_mns_pid() 2..=i32::MAX with fd 0 reply; decide_connect() + reply byte 0 on every
+  RequestZnCompanionConnect decision rejection; Rust unit tests for valid_mns_pid and
+  decide_connect. Verification: python3 -m unittest combined.test_build -v → 6 tests OK;
+  cargo check --tests clean; cargo clippy -D warnings clean; loader release build OK.
+  Not applied: patch RULE-024 /proc/<pid>/exe rewrite (our lib-token path is stronger),
+  Makefile test target (tree lacks loader/tests/*.c), root_impl.rs refactor (no runtime benefit).
+
+- 2026-12-21 — Device verification after install:
+  Installed module.prop is `v1.0.0 (599-99b520d-release) + ZN`, matching
+  combined/out/ReZygisk-ZN-phase2.zip (SHA-256 ffe0a0a1c5fd905343a8c08effdbaeaa84cb0a522155ebcd0ceae69b8a300248),
+  i.e. the modernize Phase 2 build, not our latest source-tree build.
+  Health: sys.boot_completed=1; state.json zygote 64=1, monitor state=0, rezygiskd state=1 with
+  modules [hma_oss_zygisk, playintegrityfix, zygisk-sui, zygisk_covector]; zygiskd64 and
+  zn-companion processes running. zn_status.sh reports lkm=1, lkm_enabled=1, susfs_supported=1,
+  susfs=v2.4.0, skip_hyos=0, auto_safe_mode=0. No recent ZN error lines in logcat.
+  Caveat: our selective hardening (RULE-029 injector path rejection, RULE-020 pid check,
+  RULE-025 reply byte, lib-token RULE-024) is source-only and not in this installed ZIP.
+
+- 2026-12-21 — Post-reboot verification and commit:
+  Device boot_completed=1 after 933 s uptime; zygote64 injected, monitor state 0,
+  rezygiskd state 1 with modules [hma_oss_zygisk, playintegrityfix, zygisk-sui,
+  zygisk_covector]; no processes stuck in T; no ZN error lines in recent logcat.
+  Status feed: lkm=1, lkm_enabled=1, susfs_supported=1, susfs=v2.4.0, auto_safe_mode=0.
+  Tests before commit: combined unittest 6/6 OK; cargo check --tests clean;
+  cargo clippy -D warnings clean.
+  Commits: ReZygisk/main d6e7e7d "harden ZN injection and daemon companion path";
+  outer main 98ca9bf "docs: record RULE-024 lib-token fix and patch audit" (amended below).
