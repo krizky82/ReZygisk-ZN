@@ -457,5 +457,19 @@ class BuildNativeOnlyTest(unittest.TestCase):
                         main_c.index("rezygiskd_zygote_restart()"))
 
 
+    def test_phase4_hardening(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
+        elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
+        lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
+
+        self.assertNotIn("REG_SP - 0x800", inj)
+        self.assertIn("scratch_addr", inj)
+        self.assertNotIn("strstr(info->dlpi_name", elf)
+        self.assertIn("elf_path_matches", elf)
+        self.assertIn("!status_probe_registered || !exec_probe_registered", lkm)
+        self.assertIn("zn_kernel_supported", lkm)
+
+
 if __name__ == "__main__":
     unittest.main()

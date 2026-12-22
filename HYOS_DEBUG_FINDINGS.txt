@@ -375,3 +375,21 @@
 
 - 2026-12-22 — Post-reboot verification: boot OK, LKM loaded at boot, monitor mode kexec,
   zygote64 injected, daemon up, 0 timeouts, 0 stuck processes, stealth flag absent. Phase 3 stable.
+
+- 2026-12-22 — Phase 4 hardening implemented and built (ReZygisk-ZN-phase4.zip,
+  sha256 047c8bba09a5ae4acb59bf0991f1a76226bebfbb7417ca6012f12241900607c6):
+  * inject_zn.c: replaced the blind SP-0x800 memfd-name scratch with one validated
+    RW page allocated via remote mmap up front, reused for the loader plan and
+    unmapped on every exit path (no guessed stack offsets, one-page footprint).
+  * elf_util.c: replaced strstr(dlpi_name, elf) with exact basename comparison
+    (elf_path_matches) so unrelated libs like notlibc.so cannot bind by substring.
+  * zn_spoof.c: added runtime kernel-version guard (utsname release, GKI 5.10+)
+    and fail-closed unwind requiring io + status + exec probes; init now releases
+    every registered probe/mdevice before refusing to load, since init failure
+    does not call module_exit.
+  Native libs and LKM rebuilt from HEAD 97525e3 (stamp 603-97525e3-release);
+  all 16 wiring tests pass. Installed via ksud module install; reboot pending.
+- 2026-12-22 — Phase 4 post-reboot verification: boot OK, version 603-97525e3,
+  LKM loaded (version guard + fail-closed unwind did not block it), monitor mode
+  kexec, 2 injections, 0 timeouts, zygote64 injected, 0 stuck processes, stealth
+  flag absent, zygiskd64 + companion running. Phase 4 stable; A/B pending user.

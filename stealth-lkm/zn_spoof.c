@@ -15,8 +15,23 @@
 #include <linux/array_size.h>
 #include <linux/cred.h>
 #include <linux/uidgid.h>
+#include <linux/utsname.h>
 
 #define LOG_TAG "zn-spoof"
+
+/* INFO: The kprobe targets (proc_pid_status, finalize_exec and the
+           proc_*_io_accounting symbols) and the linux_binprm layout read by the
+           exec hook are only known-good on GKI 5.10+ kernels. Reject older or
+           mismatched kernels up front rather than loading a partial/half-working
+           module that would make the UI report stealth ON incorrectly. */
+static bool zn_kernel_supported(void) {
+  unsigned int major = 0, minor = 0;
+
+  if (sscanf(utsname()->release, "%u.%u", &major, &minor) != 2)
+    return false;
+
+  return (major == 5 && minor >= 10) || major > 5;
+}
 
 static bool enabled = true;
 module_param(enabled, bool, 0600);
@@ -439,6 +454,12 @@ static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
 static int __init zn_spoof_init(void) {
   int registered = 0, io_registered = 0;
 
+  if (!zn_kernel_supported()) {
+    pr_warn("%s: unsupported kernel %s; refusing to load\n", LOG_TAG, utsname()->release);
+
+    return -ENOSYS;
+  }
+
   /* Prefer the non-static proc_* entry points; fall back to do_io_accounting if either fails. */
   for (size_t i = 0; i < 2; i++) {
     int ret = register_kretprobe(&io_kretprobes[i]);
@@ -505,11 +526,41 @@ static int __init zn_spoof_init(void) {
     }
   }
 
-  if (registered == 0) return -ENOENT;
+  /* INFO: Fail closed. Partial stealth is worse than none: the UI would report
+           stealth ON while a hook is missing. On unsupported kernels the probe
+           symbols above are absent, so this is also a kernel-version guard. */
+  if (registered == 0 || !status_probe_registered || !exec_probe_registered) {
+    pr_warn("%s: required stealth probes unavailable; refusing to load\n", LOG_TAG);
+    goto unwind;
+  }
 
   pr_debug("%s: loaded (%d probes)\n", LOG_TAG, registered);
 
   return 0;
+
+unwind:
+  /* INFO: init returning an error does NOT call module_exit, so release every
+           probe/mdevice we registered before bailing out. */
+  if (exec_dev_registered) {
+    misc_deregister(&zn_exec_dev);
+    exec_dev_registered = false;
+  }
+  if (exec_probe_registered) {
+    unregister_kprobe(&exec_kprobe);
+    exec_probe_registered = false;
+  }
+  if (status_probe_registered) {
+    unregister_kretprobe(&status_kretprobe);
+    status_probe_registered = false;
+  }
+  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
+    if (probe_registered[i]) {
+      unregister_kretprobe(&io_kretprobes[i]);
+      probe_registered[i] = false;
+    }
+  }
+
+  return -ENOENT;
 }
 
 static void __exit zn_spoof_exit(void) {
