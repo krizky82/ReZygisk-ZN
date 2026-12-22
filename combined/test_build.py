@@ -471,5 +471,17 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("zn_kernel_supported", lkm)
 
 
+    def test_c07_map_fixed_noreplace(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        ih = (root / "ReZygisk/loader/src/injector/inline_hook.c").read_text()
+        fn = ih[ih.index("static uint8_t *alloc_near_page"):ih.index("#define INSN_BTI_JC")]
+
+        # Reject a hint-relocated mapping: only the exact requested address is in
+        # AArch64 branch range of the target.
+        self.assertIn("p != (void *)candidates[k]", fn)
+        self.assertIn("munmap(p, tramp_sz)", fn)
+        self.assertIn("uintptr_t base = target & ~(uintptr_t)(ps - 1)", fn)
+
+
 if __name__ == "__main__":
     unittest.main()

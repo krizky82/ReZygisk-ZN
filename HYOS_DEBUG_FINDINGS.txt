@@ -393,3 +393,19 @@
   LKM loaded (version guard + fail-closed unwind did not block it), monitor mode
   kexec, 2 injections, 0 timeouts, zygote64 injected, 0 stuck processes, stealth
   flag absent, zygiskd64 + companion running. Phase 4 stable; A/B pending user.
+
+- 2026-12-22 — Phase 4 committed: native 9e2009c, outer 0cbcd5f.
+- 2026-12-22 — C-07 (MAP_FIXED_NOREPLACE assumptions) implemented: alloc_near_page
+  now aligns hints by page size (not tramp size) and rejects a hint-relocated mmap,
+  releasing it and trying the next candidate. Without this, a pre-4.17 kernel that
+  ignores the flag could place the trampoline beyond AArch64 ±128 MiB range and
+  break the inline-hook relay branch. 17 wiring tests pass; rebuilt loader stamp
+  604-9e2009c; zip ReZygisk-ZN-c07.zip
+  sha256 e7bc93326036c46b7db85bc482d1888cc9024b401663437b6a352773a2c07170;
+  installed via ksud, reboot pending.
+  R-09 deferred: joining detached companion threads at shutdown would hang because
+  companion callbacks are long-lived; needs a bounded-shutdown design first.
+- 2026-12-22 — C-07 post-reboot verification: boot OK, version 604-9e2009c, LKM loaded,
+  monitor kexec, 2 injections, 0 timeouts, zygote64 injected, 0 stuck processes,
+  stealth flag absent, zygiskd64 + playintegrityfix and zygisk-sui companions running
+  (inline-hook path in libzygisk.so functional). C-07 stable; not committed yet.
