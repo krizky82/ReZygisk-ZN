@@ -409,3 +409,86 @@
   monitor kexec, 2 injections, 0 timeouts, zygote64 injected, 0 stuck processes,
   stealth flag absent, zygiskd64 + playintegrityfix and zygisk-sui companions running
   (inline-hook path in libzygisk.so functional). C-07 stable; not committed yet.
+
+- 2026-12-22 — C-07 committed: native e03b4a5, outer 670946b.
+- 2026-12-22 — R-09 (detached threads at shutdown) implemented with a BOUNDED design:
+  lib.rs tracks only short-lived, state-mutating workers (StartZnCompanion, slow
+  companion spawn, zn-status-writer) in SHORT_WORKERS; join_workers_before_shutdown
+  polls is_finished() for up to 500 ms and joins finished handles, detaching any
+  still-running ones at the deadline so shutdown can never hang. Long-lived companion
+  callbacks are intentionally not tracked. daemon_main calls the join after serve()
+  returns and before diag flush / companion_clear. 18 wiring tests OK, cargo check and
+  clippy -D warnings clean. cargo test host-linking is a pre-existing env issue
+  (-llog/_Unwind_Resume); daemon cross-build needs
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=clang RUSTFLAGS=-C link-arg=--target=aarch64-linux-android25.
+  ZIP ReZygisk-ZN-r09.zip sha256 202266b60f661fd2f23d8da6481be26ee06f44b9bb8b09146524d7413a0fd605;
+  installed via ksud, reboot pending.
+- 2026-12-22 — R-09 post-reboot verification: boot OK, version 604-9e2009c, LKM loaded,
+  monitor kexec, 2 injections, 0 timeouts, zygote64 injected, 0 stuck processes,
+  stealth flag absent, zygiskd64 (411840-byte new binary with bounded join) + both
+  companions running. R-09 stable; not committed yet. Shutdown path only runs on
+  fatal accept-loop errors (handle_request always returns false), so no safe live
+  A/B trigger exists without disrupting the running monitor.
+
+- 2026-12-22 — Toolchain compliance: all artifacts rebuilt with clang/LLVM 24 and
+  Rust 1.100 + supported cargo 1.100.1.
+  * Host verification: RUSTC=~/toolchains/rust-1.100-llvm24/bin/rustc (rustc 1.100.1,
+    LLVM 24, gnu-hosted) with PATH cargo 1.100.1 -> cargo test 47/47, clippy -D warnings
+    clean. This avoids the android-target -llog/_Unwind_Resume host-link issue.
+  * Loader: make -C loader ... AR/STRIP=~/toolchains/llvm-24/bin/llvm-ar|llvm-strip
+    CC_ARCH="~/toolchains/llvm-24/bin/clang --target=aarch64-linux-android25
+    --sysroot=<NDK r31 sysroot> -resource-dir=$(clang -print-resource-dir)"
+    with LIBRARY_PATH=<NDK>/lib/aarch64-unknown-linux-gnu for libunwind. Stamp 605-e03b4a5.
+  * Daemon: CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=~/toolchains/llvm-24/bin/clang
+    RUSTFLAGS="-C link-arg=--target=aarch64-linux-android25 -C link-arg=--sysroot=<NDK sysroot>
+    -C link-arg=-resource-dir=$(clang -print-resource-dir)
+    -C link-arg=-L<NDK>/lib/aarch64-unknown-linux-gnu" (PATH rustc 1.100.1 android std + PATH cargo).
+  * LKM: unchanged, already built with LLVM 24 via stealth-lkm/Makefile.
+  ZIP ReZygisk-ZN-toolchain24.zip sha256 597e6c4254f6dd6dfcda67081f72c4dc1345df651e332e85ab4473b079e80acb;
+  installed via ksud, reboot pending.
+- 2026-12-22 — Toolchain-24 first install REGRESSION (A/B caught): clang-24 daemon link
+  resolved -lunwind to NDK's shared libunwind.so, which Android cannot load, so zygiskd64
+  failed to start (0 injections, no state.json, no companions). Fixed by linking Termux's
+  STATIC /usr/lib/libunwind.a instead: RUSTFLAGS="-C link-arg=--target=aarch64-linux-android25
+  -C link-arg=--sysroot=<NDK sysroot> -C link-arg=-resource-dir=$(clang -print-resource-dir)
+  -C link-arg=-L/data/data/com.termux/files/usr/lib". Resulting daemon NEEDED = libdl, liblog,
+  libc only. ksud module install kept the stale daemon, so the correct binary was copied
+  directly to /data/adb/modules/rezygisk-zn/bin/zygiskd64 (401456 bytes).
+  Post-reboot: boot OK, LKM loaded, kexec, 3 injections, 0 timeouts, state.json present,
+  0 stuck processes, zygisk-ptrace64 + zygiskd64 running. Toolchain-24 build compliant
+  and stable. zip (with correct daemon) ReZygisk-ZN-toolchain24-fixed.zip sha256
+  f84ade4e93e7d7aa2917e2686d14c8d82f440a82bded8ae0d9c4aaaa88e4f83b.
+
+- 2026-12-22 — Toolchain-24 A/B conclusion: clang-24-built libzygisk.so (both LTO and
+  non-LTO) reproducibly triggers the zygote64 crash-loop guard: monitor state 2
+  "Zygote crashed", 3 injections, no companions, zn_status empty. Restoring the
+  known-good R-09 (clang-21) libzygisk.so immediately restores clean state: 2 injections,
+  0 timeouts, monitor state 0, playintegrityfix + zygisk-sui + zn-companion running.
+  Isolation A/B changed ONLY libzygisk.so; the clang-24 ptracer, zn loader, daemon
+  (static libunwind) and LLVM-24 LKM are all functional.
+  FINAL VERIFIED MIX: libzygisk.so = R-09 clang-21 build (78312 bytes, documented
+  exception); libzygisk_ptrace.so / libzygisk_zn.so / zygiskd64 = clang-24 builds;
+  zn_spoof.ko = LLVM-24 build.
+  Final zip ReZygisk-ZN-final.zip sha256 3950cdeac5cd9d9888b18a153adafa9992b19aa68e7090818d7b219a87f39ae1.
+  Host verification uses RUSTC=~/toolchains/rust-1.100-llvm24/bin/rustc (Rust 1.100.1,
+  LLVM 24) + PATH cargo 1.100.1: cargo test 47/47, clippy -D warnings clean.
+
+- 2026-12-22 — clang-24 compatibility CHECK (user fix + two further fixes):
+  User changed common.mk (respect external CC/AR/STRIP/SYSROOT, choose LLVM_BIN tools,
+  detect missing compiler-rt and add Termux builtins/link paths) and loader/Makefile
+  (pass AR to sub-makes, append EXTRA_LDFLAGS/EXTRA_LDLIBS). That alone still produced
+  a zygote crash loop (state 2 "Zygote crashed", no companions).
+  Root causes found by A/B + tombstone + ELF inspection:
+  1) LLVM 24 emits `paciasp` in the injected loader (PAC), faulting in zygote.
+     Fix in common.mk: CUSTOM_CLANG_CFLAGS=-mbranch-protection=none for LLVM_BIN builds.
+  2) LLVM 24 lld packs relative relocs as SHT_ANDROID_RELA but emitted no
+     DT_ANDROID_RELA tags, so static JNINativeMethod tables stayed zero and zygote
+     aborted in GetMethodID(name == null) (tombstone_09). Good builds had 69
+     R_AARCH64_RELATIV relocs; broken ones had none.
+     Fix in common.mk: EXTRA_LDFLAGS += -Wl,--pack-dyn-relocs=none.
+  After both fixes, a clean full clang-24 loader build (libzygisk.so 78280 B,
+  RELACOUNT 69, paciasp 0) is stable: 2 injections, 0 timeouts, monitor state 0,
+  playintegrityfix + zygisk-sui + zn-companion running, 0 stuck processes, LKM loaded.
+  All 18 wiring tests pass. Final zip ReZygisk-ZN-clang24-final.zip sha256
+  1a3f942930977ec926815d60616ec6aa50f87b2cee3ca62c6da5f704bd1506c5.
+  NOTE: ksud module install kept stale daemon/zn binaries; they were synced from build outputs.

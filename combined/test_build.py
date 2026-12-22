@@ -483,5 +483,27 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("uintptr_t base = target & ~(uintptr_t)(ps - 1)", fn)
 
 
+    def test_r09_bounded_shutdown_join(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        rsrc = root / "ReZygisk/zygiskd-rs/src"
+        lib = (rsrc / "lib.rs").read_text()
+        main = (rsrc / "daemon_main.rs").read_text()
+        zh = (rsrc / "zn_handlers.rs").read_text()
+        mods = (rsrc / "modules.rs").read_text()
+        diag = (rsrc / "diag.rs").read_text()
+
+        self.assertIn("SHORT_WORKERS", lib)
+        self.assertIn("join_workers_before_shutdown", lib)
+        self.assertIn("is_finished()", lib)
+        # Join point must run after serve returns and before global teardown.
+        self.assertLess(main.index("serve::serve("), main.index("join_workers_before_shutdown"))
+        self.assertLess(main.index("join_workers_before_shutdown"), main.index("companion_clear()"))
+        # Short-lived, state-mutating workers are tracked; long-lived companion
+        # callbacks in companion_runner.rs are deliberately not.
+        self.assertIn("track_worker", zh)
+        self.assertIn("track_worker", mods)
+        self.assertIn("track_worker", diag)
+
+
 if __name__ == "__main__":
     unittest.main()
