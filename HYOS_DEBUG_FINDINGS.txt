@@ -509,3 +509,24 @@
   running, 0 stuck, LKM loaded, stamps present in libzygisk.so and zygiskd64.
   ZIP ReZygisk-ZN-p08.zip sha256 6b019e46171d19f81e244b6627cf90c6ff24549eb51dcc81358694cb7fc3a9b3.
   Not committed.
+
+- 2026-12-22 — Ported upstream 16fd11f idea ("fix: JNI exception caused detection")
+  safely, WITHOUT its broken access-flags dependency:
+  * hook.c: added hook_zygote_jni_methods() using reflection over
+    Class.getDeclaredMethods / Method.getName / getParameterTypes / getReturnType,
+    with bounded jni_desc_from_class_name() and jni_sig_from_reflected_method()
+    (strict bounds, local-ref cleanup, exception clearing). Resolves the real
+    native signature from the ROM, gets orig via artMethod field or
+    FromReflectedMethod + amethod_get_data, and RegisterNatives only on exact
+    name+signature match. Zero speculative GetMethodID probes / NoSuchMethodError
+    throws on the Zygote class.
+  * jni_hooks.h & gen_jni_hooks.py: do_hook_zygote tries reflection first and
+    falls back to hook_jni_methods() only on failure. Module API path unchanged.
+  * A/B: reflection-only build (fallback removed for the test) booted clean with
+    state 0, 2 injections, all 3 companions — proving the new path is active.
+    Final build (with fallback) also clean: state 0, 2 injections, 0 timeouts,
+    playintegrityfix + zygisk-sui + zn-companion, 0 stuck, LKM loaded.
+  * P-08 caught a stale daemon stamp during packaging (607 vs 608); daemon rebuilt
+    to match. 21 wiring tests OK.
+  ZIP ReZygisk-ZN-reflection.zip sha256 59a5d44ef68f1c0ef08e947fcac68b98a6eb70123e3b0887bca3a824937c28b0.
+  Not committed.

@@ -533,5 +533,22 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn(b"different build versions", result.stderr)
 
 
+    def test_zygote_reflection_jni_hook(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        hk = (root / "ReZygisk/loader/src/injector/hook.c").read_text()
+        jh = (root / "ReZygisk/loader/src/injector/jni_hooks.h").read_text()
+        gen = (root / "ReZygisk/loader/src/injector/gen_jni_hooks.py").read_text()
+
+        self.assertIn("hook_zygote_jni_methods", hk)
+        self.assertIn("getDeclaredMethods", hk)
+        self.assertIn("getParameterTypes", hk)
+        self.assertIn("amethod_get_data((uintptr_t)art_method)", hk)
+        self.assertIn("jni_desc_from_class_name", hk)
+        self.assertEqual(jh.count("hook_zygote_jni_methods"), 3)
+        self.assertEqual(gen.count("hook_zygote_jni_methods"), 3)
+        # Probing fallback must remain for ROMs where reflection fails.
+        self.assertEqual(jh.count("hook_jni_methods(env, clz"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
