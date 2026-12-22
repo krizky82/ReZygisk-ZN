@@ -67,7 +67,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
             ),
             "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\n  chcon u:object_r:system_file:s0 $1\nexit 0\n',
             "service.sh": b'MODDIR=${0%/*}\nexit 0\n',
-            "uninstall.sh": b"set -e\nexport TMP_PATH=/data/adb/rezygisk\nrm -rf \"$TMP_PATH\"\n",
+            "uninstall.sh": b"set -e\nexport TMP_PATH=/data/adb/rezygisk\nrm -rf \"$TMP_PATH\"\nexit 0\n",
             "rezygisk.sh": b"set -e\nMODDIR=/data/adb/modules/rezygisk\ncp \"$MODDIR/module.prop.bak\" \"$MODDIR/module.prop\"\n",
             "lib/arm64-v8a/libzygisk.so": fake_elf(),
             "lib/arm64-v8a/libzygisk_ptrace.so": fake_elf(),
@@ -382,7 +382,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("pub fn prepare_respawn(", cp)
         self.assertIn("prepare_respawn", zh)
         self.assertNotIn("try_respawn", zh)
-        self.assertIn("drop(_build);", dm)
+        self.assertIn("let start_gen = {", dm)
         self.assertIn("ZN_STATUS_DIRTY", diag)
 
 
@@ -394,7 +394,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         bld = (root / "combined/build.py").read_text()
 
         self.assertIn("sh_link < img->header->e_shnum", elf)
-        self.assertIn("gnu_shift2_ % bloom_mask_bits", elf)
+        self.assertIn("gnu_shift2_ % 32", elf)
         self.assertIn("close(received_fd)", sock)
         self.assertIn("CLOCK_MONOTONIC", sock)
         self.assertIn("st == 2", hy[hy.index("broker_sweep"):hy.index("broker_sweep") + 900])
@@ -416,10 +416,10 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("id: String", reg)
         self.assertIn("register_target(pid: i32, id: String)", lib)
         self.assertIn("register(pid as i32, id)", zh)
-        self.assertIn("target_id_for(pid: i32) -> Option<String>", lib)
-        self.assertIn("crate::target_id_for(cred.pid)", zh)
+        self.assertIn("target_has_id(pid: i32, id: &str) -> bool", lib)
+        self.assertIn("crate::target_has_id(cred.pid", zh)
         self.assertNotIn("MnsCacheEntry", dm)
-        self.assertIn("Mutex<(Option<OwnedFd>, Option<OwnedFd>)>", dm)
+        self.assertIn("Mutex<MnsCache>", dm)
 
 
     def test_ctime_and_mns_reverted(self):

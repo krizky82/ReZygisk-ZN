@@ -171,6 +171,7 @@ def patch_uninstall(text: str) -> str:
     assert old in text, "uninstall.sh: TMP_PATH line not found"
     text = text.replace(old, "export TMP_PATH=/data/adb/rezygisk-zn\n/system/bin/rmmod zn_spoof 2>/dev/null || true\n", 1)
     restore = (OVERLAY / "restore-ksu-features.sh").read_text()
+    assert "exit 0" in text, "uninstall.sh: exit 0 line not found"
     return text.replace("exit 0", "MODDIR=/data/adb/modules/rezygisk-zn\n" + restore + "exit 0", 1)
 
 

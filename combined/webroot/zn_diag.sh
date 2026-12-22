@@ -13,13 +13,15 @@ lingering_tracer=0
 zn_companion=0
 # One ps call (walking /proc entry by entry takes seconds on a busy device).
 set -f
-PSOUT=$(/system/bin/ps -A -o PID,RSS,ARGS 2>/dev/null | $G -E 'zygisk-ptrace64|zygiskd64' | $G -v ' grep ' | $G -v 'sh -c ')
+PSOUT=$(/system/bin/ps -A -o PID,RSS,ARGS 2>/dev/null | $G -E '[z]ygisk-ptrace64|[z]ygiskd64' | $G -v 'sh -c ')
 OLDIFS=$IFS
 IFS='
 '
 for line in $PSOUT; do
   IFS=$OLDIFS
   set -- $line
+  if [ "$#" -lt 2 ]; then IFS='
+'; continue; fi
   pid=$1; rss=$2; shift 2
   case "$pid" in ''|*[!0-9]*) IFS='
 '; continue ;; esac
@@ -115,7 +117,7 @@ fi
 if [ "$mon" != "null" ]; then
   live_mode=ptrace
   [ -e /dev/zn_exec ] && live_mode=kexec
-  mon=$(printf '%s' "$mon" | /system/bin/awk -v m="$live_mode" '{ gsub(/"mode":"(kexec|ptrace)"/, "\"mode\":\"" m "\""); print }')
+  mon=$(printf '%s' "$mon" | /system/bin/awk -v m="$live_mode" '{ gsub(/"mode"[[:space:]]*:[[:space:]]*"(kexec|ptrace)"/, "\"mode\":\"" m "\""); print }')
 fi
 
 skip=0; [ -f /data/adb/modules/rezygisk-zn/skip_hyos ] && skip=1

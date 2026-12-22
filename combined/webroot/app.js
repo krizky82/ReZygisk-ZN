@@ -411,13 +411,14 @@ function actionSwitchRow(title, meta, action, checked, disabled = false) {
 function renderActions() {
   const pageNode = el("div", "page");
 
+  const noData = !data;
   const znCard = card("Zygisk Next API");
-  znCard.append(actionSwitchRow("ZN loader", "Native ZN module injection (reboot to apply)", "zn-toggle", data?.flag !== 1));
-  znCard.append(actionSwitchRow("HyperOS hooks", "HyperOS spawner companion hooks (reboot to apply)", "hyos-toggle", data?.skip_hyos !== 1));
+  znCard.append(actionSwitchRow("ZN loader", "Native ZN module injection (reboot to apply)", "zn-toggle", !noData && data.flag !== 1, noData));
+  znCard.append(actionSwitchRow("HyperOS hooks", "HyperOS spawner companion hooks (reboot to apply)", "hyos-toggle", !noData && data.skip_hyos !== 1, noData));
   pageNode.append(znCard);
 
   const stealthCard = card("Stealth Module");
-  stealthCard.append(actionSwitchRow("LKM based stealth module", "Kernel io-accounting spoof (persistent)", "lkm-toggle", data?.lkm_enabled === 1));
+  stealthCard.append(actionSwitchRow("LKM based stealth module", "Kernel io-accounting spoof (persistent)", "lkm-toggle", data?.lkm_enabled === 1, noData));
   const susfsOk = data?.susfs_supported === 1;
   stealthCard.append(actionSwitchRow(
     "SUSFS module hiding",
@@ -540,14 +541,21 @@ function render() {
   root.append(nav);
 }
 
+let dataReq = 0;
+let diagReq = 0;
+
 async function loadData() {
+  const token = ++dataReq;
   const result = await exec(`/system/bin/sh ${STATUS}`);
+  if (token !== dataReq) return false;
   if (result.errno !== 0 || !result.stdout) { data = null; return false; }
   try { data = JSON.parse(result.stdout); return true; } catch { data = null; return false; }
 }
 
 async function loadDiag() {
+  const token = ++diagReq;
   const result = await exec(`/system/bin/sh ${DIAG}`);
+  if (token !== diagReq) return;
   if (result.errno !== 0 || !result.stdout) { diag = null; return; }
   try { diag = JSON.parse(result.stdout); } catch { diag = null; }
 }
@@ -661,7 +669,7 @@ async function runAction(action) {
       case "lkm-toggle":
         if (!data) { toast("Status unavailable"); render(); break; }
         if (data.lkm_enabled === 1) {
-          const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (${MOD}/bin/zygisk-ptrace64 ctl release-kexec >/dev/null 2>&1 || true) && for i in 1 2 3 4 5 6 7 8; do /system/bin/grep -q '^zn_spoof ' /proc/modules || break; /system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/grep -q '^zn_spoof ' /proc/modules && /system/bin/sleep 0.25; done; ! /system/bin/grep -q '^zn_spoof ' /proc/modules`);
+          const r = await exec(`/system/bin/touch ${MOD}/stealth_disabled && (${MOD}/bin/zygisk-ptrace64 ctl release-kexec >/dev/null 2>&1 || true) && { for i in 1 2 3 4 5 6 7 8; do /system/bin/grep -q '^zn_spoof ' /proc/modules || break; /system/bin/rmmod zn_spoof 2>/dev/null; /system/bin/grep -q '^zn_spoof ' /proc/modules && /system/bin/sleep 0.25; done; true; } && ! /system/bin/grep -q '^zn_spoof ' /proc/modules`);
           if (r.errno === 0) toast("Stealth module disabled (persistent)");
           else toast("Disabled for next boot (module still in use)");
         } else {

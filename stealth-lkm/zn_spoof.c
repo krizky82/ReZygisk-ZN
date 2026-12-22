@@ -235,11 +235,13 @@ static struct zn_exec_rule exec_rules[ZN_EXEC_MAX_TARGETS];
 static size_t exec_rule_count;
 
 static struct zn_exec_event exec_queue[ZN_EXEC_QUEUE_SIZE];
+static struct pid *exec_q_pids[ZN_EXEC_QUEUE_SIZE];
 static unsigned int exec_q_head;
 static unsigned int exec_q_tail;
-/* Events already handed to userspace: if the monitor dies before resuming them, release must. */
-static s32 exec_handed_out[ZN_EXEC_QUEUE_SIZE];
-static unsigned int exec_handed_count;
+/* Ring buffer of most recent tasks handed to userspace: if the monitor dies before
+ * resuming them, release sends SIGCONT to each tracked struct pid (no PID reuse). */
+static struct pid *exec_handed_out[ZN_EXEC_QUEUE_SIZE];
+static unsigned int exec_handed_head;
 
 static bool exec_matches_locked(const char *filename) {
   const char *slash, *base;
@@ -291,7 +293,8 @@ static int finalize_exec_pre(struct kprobe *p, struct pt_regs *regs) {
     next_head = (exec_q_head + 1) % ZN_EXEC_QUEUE_SIZE;
     if (next_head != exec_q_tail) {
       exec_queue[exec_q_head].pid = task_tgid_nr(current);
-      strscpy(exec_queue[exec_q_head].path, filename, ZN_EXEC_PATH_MAX);
+      strscpy_pad(exec_queue[exec_q_head].path, filename, ZN_EXEC_PATH_MAX);
+      exec_q_pids[exec_q_head] = get_pid(task_tgid(current));
       exec_q_head = next_head;
       queued = true;
       /* Stop under exec_lock: zn_exec_release() drains the queue under this lock before it
@@ -314,43 +317,61 @@ static struct kprobe exec_kprobe = {
 static bool exec_probe_registered;
 
 static int zn_exec_open(struct inode *inode, struct file *file) {
+  unsigned long flags;
+  int ret = 0;
+
   if (!uid_eq(current_euid(), GLOBAL_ROOT_UID)) return -EPERM;
-  if (atomic_cmpxchg(&exec_monitor_open, 0, 1) != 0) return -EBUSY;
-  return 0;
+
+  spin_lock_irqsave(&exec_lock, flags);
+  if (atomic_read(&exec_monitor_open) != 0)
+    ret = -EBUSY;
+  else
+    atomic_set(&exec_monitor_open, 1);
+  spin_unlock_irqrestore(&exec_lock, flags);
+
+  return ret;
 }
 
 static int zn_exec_release(struct inode *inode, struct file *file) {
   unsigned long flags;
-  s32 pending[ZN_EXEC_QUEUE_SIZE * 2];
+  struct pid *pending[ZN_EXEC_QUEUE_SIZE * 2];
   size_t count = 0, i;
-
-  atomic_set(&exec_monitor_open, 0);
 
   spin_lock_irqsave(&exec_lock, flags);
   while (exec_q_tail != exec_q_head && count < ZN_EXEC_QUEUE_SIZE) {
-    pending[count++] = exec_queue[exec_q_tail].pid;
+    if (exec_q_pids[exec_q_tail]) {
+      pending[count++] = exec_q_pids[exec_q_tail];
+      exec_q_pids[exec_q_tail] = NULL;
+    }
     exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
   }
-  for (i = 0; i < exec_handed_count && count < ZN_EXEC_QUEUE_SIZE * 2; i++) {
-    pending[count++] = exec_handed_out[i];
+  for (i = 0; i < ZN_EXEC_QUEUE_SIZE && count < ZN_EXEC_QUEUE_SIZE * 2; i++) {
+    if (exec_handed_out[i]) {
+      pending[count++] = exec_handed_out[i];
+      exec_handed_out[i] = NULL;
+    }
   }
-  exec_handed_count = 0;
+  exec_handed_head = 0;
   exec_rule_count = 0;
+  atomic_set(&exec_monitor_open, 0);
   spin_unlock_irqrestore(&exec_lock, flags);
 
   /* Resume any tasks that were stopped right before the monitor exited. */
   rcu_read_lock();
   for (i = 0; i < count; i++) {
-    struct task_struct *t = pid_task(find_vpid(pending[i]), PIDTYPE_PID);
+    struct task_struct *t = pid_task(pending[i], PIDTYPE_PID);
     if (t) send_sig(SIGCONT, t, 1);
   }
   rcu_read_unlock();
+
+  for (i = 0; i < count; i++) put_pid(pending[i]);
 
   return 0;
 }
 
 static ssize_t zn_exec_read(struct file *file, char __user *ubuf, size_t len, loff_t *ppos) {
   struct zn_exec_event ev;
+  struct pid *evicted = NULL;
   unsigned long flags;
   bool got = false;
 
@@ -360,12 +381,19 @@ static ssize_t zn_exec_read(struct file *file, char __user *ubuf, size_t len, lo
     spin_lock_irqsave(&exec_lock, flags);
     if (exec_q_tail != exec_q_head) {
       ev = exec_queue[exec_q_tail];
+      evicted = exec_handed_out[exec_handed_head];
+      exec_handed_out[exec_handed_head] = exec_q_pids[exec_q_tail];
+      exec_q_pids[exec_q_tail] = NULL;
+      exec_handed_head = (exec_handed_head + 1) % ZN_EXEC_QUEUE_SIZE;
       exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
-      if (exec_handed_count < ZN_EXEC_QUEUE_SIZE)
-        exec_handed_out[exec_handed_count++] = ev.pid;
       got = true;
     }
     spin_unlock_irqrestore(&exec_lock, flags);
+
+    if (evicted) {
+      put_pid(evicted);
+      evicted = NULL;
+    }
 
     if (got) break;
     if (file->f_flags & O_NONBLOCK) return -EAGAIN;
@@ -505,6 +533,7 @@ static int __init zn_spoof_init(void) {
       registered++;
     } else {
       pr_warn("%s: register_kretprobe proc_pid_status failed: %d\n", LOG_TAG, ret);
+      goto unwind;
     }
   }
 
