@@ -344,6 +344,12 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
     if zb is not None:
         version_blobs["libzygisk.so"] = zb
     version = build_version(version_blobs)
+    if version:
+        head = _git_head(REPO_ROOT / "ReZygisk")[:7]
+        stamp_hash = version[1] if isinstance(version[1], str) else str(version[1])
+        if head != "unknown" and not head.startswith(stamp_hash[:7]) and not stamp_hash.startswith(head):
+            print(f"WARNING: binaries are stamped {stamp_hash} but ReZygisk HEAD is {head}: "
+                  "they were not built from the current commit (stale BUILD_DIR?)", file=sys.stderr)
 
     tmp_out = f"{out_path}.tmp"
     try:

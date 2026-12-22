@@ -681,6 +681,8 @@ class Rule008VersionStampTest(unittest.TestCase):
                 self.assertIn("version=v1.0.0 (512-ab12cd3-release) + ZN", prop)
                 self.assertIn("versionCode=512", prop)
                 self.assertEqual({i.date_time for i in z.infolist()}, {(2026, 1, 1, 0, 0, 0)})
+            # a stamp that is not the current ReZygisk commit is called out (stale build dir)
+            self.assertIn("WARNING: binaries are stamped ab12cd3", result.stderr.decode())
         finally:
             t.tearDown()
 
