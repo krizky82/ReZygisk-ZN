@@ -70,6 +70,15 @@ def patch_prop(text: str, version=None) -> str:
 
 
 def patch_customize(text: str) -> str:
+    # Arm64-only binaries: abort clearly on a 32-bit-only device instead of a dead install.
+    arch_block = '  ui_print "- Device platform: $ARCH"\nfi\n'
+    assert arch_block in text, "customize.sh: architecture check not found"
+    text = text.replace(
+        arch_block,
+        arch_block + '\nif [ "$ARCH" != "arm64" ]; then\n  abort "! This module is arm64 only"\nfi\n',
+        1,
+    )
+
     # The machikado/misaki files are dropped, so their extract calls must go too.
     text = re.sub(r"^\s*extract \"\$ZIPFILE\" '(?:machikado\.[^']+|misaki\.sig)'.*\n", "", text, flags=re.M)
     # Arm64-only build: skip 32-bit binary extraction even on 32-bit-capable devices.
@@ -81,7 +90,7 @@ def patch_customize(text: str) -> str:
     zn_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk_zn.so' \"$MODPATH/lib64\" true\n"
     lkm_line = (
         "    extract \"$ZIPFILE\" 'zn_spoof.ko' \"$MODPATH\" true\n"
-        "    KREL=$(uname -r 2>/dev/null)\n"
+        "    KREL=$(cat /proc/sys/kernel/osrelease 2>/dev/null || uname -r 2>/dev/null)\n"
         "    LKM_VER=$(grep -ao 'vermagic=[^ ]*' \"$MODPATH/zn_spoof.ko\" 2>/dev/null | head -n 1 | cut -d= -f2-)\n"
         "    if [ -n \"$LKM_VER\" ] && [ -n \"$KREL\" ] && [ \"$LKM_VER\" != \"$KREL\" ]; then\n"
         "      ui_print \"! Warning: zn_spoof.ko vermagic ($LKM_VER) differs from running kernel ($KREL)\"\n"
@@ -93,13 +102,49 @@ def patch_customize(text: str) -> str:
         "      ui_print \"! Warning: proc_pid_status not found in kallsyms; TracerPid hiding will not load\"\n"
         "    fi\n"
     )
-    return text.replace(lib_line, lib_line + zn_line + lkm_line, 1)
+    text = text.replace(lib_line, lib_line + zn_line + lkm_line, 1)
+
+    # Webroot scripts run as root from the KSU WebUI. Extract each one through verify.sh's
+    # hash-checked extract() instead of a raw unzip that silently ignores the .sha256 files.
+    webroot_line = 'unzip -o "$ZIPFILE" "webroot/*" -x "*.sha256" -d "$MODPATH"\n'
+    assert webroot_line in text, "customize.sh: webroot extraction line not found"
+    verified_webroot = (
+        'unzip -o "$ZIPFILE" "webroot/*.sha256" -d "$TMPDIR_FOR_VERIFY" >&2\n'
+        'for h in "$TMPDIR_FOR_VERIFY"/webroot/*.sha256; do\n'
+        '  [ -f "$h" ] || continue\n'
+        '  rel=${h#"$TMPDIR_FOR_VERIFY"/}\n'
+        '  extract "$ZIPFILE" "${rel%.sha256}" "$MODPATH"\n'
+        'done\n'
+    )
+    return text.replace(webroot_line, verified_webroot, 1)
 
 
 def patch_post_fs_data(text: str) -> str:
     needle = "MODDIR=${0%/*}\n"
     assert needle in text, "post-fs-data.sh: MODDIR line not found"
     text = text.replace(needle, needle + (OVERLAY / "susfs-post-fs-data.sh").read_text(), 1)
+
+    # Snapshot the kernel feature config once, before our first mutation.
+    feature_guard = 'if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ]'
+    assert feature_guard in text, "post-fs-data.sh: KSU feature block not found"
+    snapshot = (
+        'if [ ! -f "$MODDIR/ksu_feature_config.bak" ] && [ -f /data/adb/ksu/.feature_config ]; then\n'
+        '  cp /data/adb/ksu/.feature_config "$MODDIR/ksu_feature_config.bak" 2>/dev/null || true\n'
+        'fi\n'
+    )
+    text = text.replace(feature_guard, snapshot + feature_guard, 1)
+
+    # When stealth is turned off, restore the saved values immediately on next boot.
+    marker = "# ---------------------------------------------------------------------------\n"
+    assert marker in text, "post-fs-data.sh: overlay end marker not found"
+    restore = (OVERLAY / "restore-ksu-features.sh").read_text()
+    restore_block = (
+        'if [ -f "$MODDIR/stealth_disabled" ] || [ -f "$MODDIR/ksu_features_disabled" ]; then\n'
+        + restore
+        + 'fi\n'
+    )
+    text = text.replace(marker, restore_block + marker, 1)
+
     old_tmp = "export TMP_PATH=/data/adb/rezygisk\n"
     assert old_tmp in text, "post-fs-data.sh: TMP_PATH line not found"
     text = text.replace(old_tmp, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
@@ -110,7 +155,8 @@ def patch_post_fs_data(text: str) -> str:
 def patch_service(text: str) -> str:
     needle = "MODDIR=${0%/*}\n"
     assert needle in text, "service.sh: MODDIR line not found"
-    return text.replace(needle, needle + (OVERLAY / "bootguard-service.sh").read_text(), 1)
+    text = text.replace(needle, needle + (OVERLAY / "bootguard-service.sh").read_text(), 1)
+    return text
 
 
 def patch_rezygisk_sh(text: str) -> str:
@@ -124,7 +170,8 @@ def patch_uninstall(text: str) -> str:
     old = "export TMP_PATH=/data/adb/rezygisk\n"
     assert old in text, "uninstall.sh: TMP_PATH line not found"
     text = text.replace(old, "export TMP_PATH=/data/adb/rezygisk-zn\n/system/bin/rmmod zn_spoof 2>/dev/null || true\n", 1)
-    return text
+    restore = (OVERLAY / "restore-ksu-features.sh").read_text()
+    return text.replace("exit 0", "MODDIR=/data/adb/modules/rezygisk-zn\n" + restore + "exit 0", 1)
 
 
 PATCHERS = {

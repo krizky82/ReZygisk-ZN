@@ -1,0 +1,377 @@
+
+- 2026-12-21 — Post-modernization audit written to POST_MODERNIZATION_AUDIT.txt (and Documents).
+  Verdict: modernization commit mechanically clean; findings are pre-existing debt. Selected fixes:
+  zygote handoff resume, ZN-branch daemon creation, peer_cred length check, failed-refresh UI state,
+  verified webroot extraction, stale README reference. Larger lock/perf refactors deferred.
+
+- 2026-12-21 — Post-modernization selected fixes applied (not committed):
+  monitor.c now resumes the zygote on handoff timeout and calls ensure_daemon_created() in the
+  native ZN target branch; zn_handlers.rs peer_cred requires a full SO_PEERCRED length;
+  WebUI clears stale data on failed status reads, shows "Status unavailable", and renders once
+  per refresh; build.py patches customize.sh to hash-verify every webroot file via extract();
+  README no longer references the deleted zn_handoff.c.
+  Verification: combined unittest 7/7 OK; cargo check --tests clean; clippy -D warnings clean;
+  loader release build OK. No device install, no ZIP, no commit.
+
+- 2026-12-21 — Built and installed ReZygisk-ZN-audit-fixes2.zip.
+  Build: loader/zygiskd release with NDK r31 beta sysroot libs staged for linking
+  (RUSTFLAGS -L native=... plus CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=clang).
+  ZIP: combined/out/ReZygisk-ZN-audit-fixes2.zip, SHA-256 67282a2b3eb2c2dc1e997584e63714d5e6a70ba26e4a1cb053e5d65755056bed;
+  copied to ~/Documents/ReZygisk-ZN-audit-fixes2.zip.
+  Install via `ksud module install`: success; webroot files were hash-verified during install
+  (the new verification loop worked). module.prop now v1.0.0 (602-6f8a1fd-release) + ZN.
+  Warning from installer: zn_spoof.ko vermagic 6.12.92-android16-Arunika-BakaSU-susfs-nomount-4k+
+  differs from running kernel 6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k, so the LKM
+  may not load after reboot. Reboot is required to activate new binaries; no reboot performed here.
+  No persistent flags were present before install.
+
+- 2026-12-21 — Corrected install after daemon link failure:
+  First installed ZIP (67282a2b…) produced zygiskd64 with DT_NEEDED libunwind.so, which Android
+  does not provide; daemon never started after reboot (state.json absent, only monitor running).
+  Relinked with a local static libunwind.a stub (no libunwind.so DT_NEEDED), verified the binary
+  runs on device (timeout rc=124, no link error), rebuilt ZIP 558087590d73c01706c362d851be3ff340ae78281db36deaaa58908c9f79c0a3,
+  copied to ~/Documents/ReZygisk-ZN-audit-fixes3.zip, and installed successfully. Vermagic warning
+  for zn_spoof.ko remains. Reboot required; not performed here. No persistent flags to restore.
+
+- 2026-12-21 — Final post-reboot verification after fixes3 install: PASS.
+  boot_completed=1; state.json zygote64=1, monitor=0, rezygiskd=1 with modules
+  [hma_oss_zygisk, playintegrityfix, zygisk-sui, zygisk_covector]; zygiskd64 + monitor +
+  three companions running; zn_spoof LKM Live; no processes stuck in T.
+  Status feed: lkm=1, lkm_enabled=1, susfs_supported=1, susfs=v2.4.0, auto_safe_mode=0.
+
+- 2026-12-21 — Installed ReZygisk-ZN-perf.zip via `ksud module install`: success, all files
+  hash-verified including webroot. Vermagic warning for zn_spoof.ko remains. No persistent flags
+  were present. Reboot required to activate the perf-refactor daemon; not performed here.
+
+- 2026-12-21 — Vermagic warning corrected: SUSFS set_uname spoofs `uname -r` to 6.12.69-… while
+  /proc/sys/kernel/osrelease and zn_spoof.ko vermagic are both 6.12.92-…. Installer now compares
+  the .ko against /proc/sys/kernel/osrelease with uname -r as fallback. Rebuilt ZIP
+  ReZygisk-ZN-perf-vmagic.zip SHA-256 30b6f7012a0ab36f995412870a19f5d6f75a7615f358dbd37397da42df067cbd,
+  installed via ksud module install: success, no false vermagic warning. No flags to restore.
+  Reboot required to activate the corrected installer script; not performed here.
+
+- 2026-12-21 — Final post-reboot verification after perf + vermagic builds: PASS.
+  boot_completed=1; zygote64=1, monitor=0, rezygiskd=1 with modules
+  [hma_oss_zygisk, playintegrityfix, zygisk-sui, zygisk_covector]; zygiskd64 + monitor +
+  companions running; zn_spoof LKM Live; no processes stuck in T. Status feed lkm=1,
+  lkm_enabled=1, susfs_supported=1, susfs=v2.4.0, auto_safe_mode=0.
+
+- 2026-12-21 — Stability batch applied (from POST_MODERNIZATION_AUDIT):
+  C-02: set_regs_retry() retries and verifies PC restoration, with zn_fail_restore() fallback.
+  C-05: crash guard now releases plt, inline-hook and companion locks owned by the faulting TID.
+  P-05: /dev/zn_exec tracks handed-out pids and SIGCONTs them in release if the monitor dies.
+  Verification: combined unittest 9/9 OK; loader release build OK; LKM rebuild OK;
+  cargo check --tests clean; clippy -D warnings clean.
+  ZIP: combined/out/ReZygisk-ZN-stability.zip SHA-256 abb87e0c0cffa129b8cdbe6bf83adbaa04af6b2bf88dc7a361c927b247e97ba5,
+  copied to ~/Documents/. Not installed; no reboot performed.
+
+- 2026-12-21 — Stealth/correctness batch applied:
+  P-02: zn_spoof now fails closed with -ENOENT if no io-accounting probe registers, so /proc/modules
+  cannot report stealth ON with zero io spoofing.
+  C-03: connectCompanion branches on zn_hyos_in_child() instead of getuid(), fixing system-app
+  companions (uid 1000 group) that could not reach the daemon filesystem socket.
+  R-03: client companion-connect timeout raised to 14 s and daemon label connect timeout lowered to
+  1 s (3 labels ~= 3 s), so the reply fits the client window.
+  R-10: StartZnCompanion now carries a version byte (1); daemon rejects mismatched clients.
+  All four native components were rebuilt together (protocol change requires a paired set).
+  Verification: combined unittest 10/10 OK; loader + LKM + daemon release builds OK; daemon has no
+  libunwind.so DT_NEEDED; cargo check/clippy clean.
+  ZIP: combined/out/ReZygisk-ZN-stealth.zip SHA-256 53d0032d1d7af7882fe9718c27babaf80be6dec0c85768d532cab51732e10338,
+  copied to ~/Documents/. Not installed; no reboot performed.
+
+- 2026-12-21 — Rebuilt/installed stealth batch with a matching kernel module.
+  The local kernel build tree's include/config/kernel.release had drifted to 6.12.97 while the
+  running kernel is 6.12.92, so the freshly built zn_spoof.ko would not load. Extracted the known-good
+  vermagic 6.12.92 module from ReZygisk-ZN-perf-vmagic.zip and repacked all other stealth-batch
+  binaries with it: ReZygisk-ZN-stealth2.zip SHA-256 50d101873a6670e38b4f0adf463fec46773f31d0a89f7e9ac105f539ed81f76a.
+  Installed via ksud module install: no vermagic warning, all files verified. NOTE: the installed
+  .ko is the previous matching-binary build, so the LKM fail-closed source change (P-02) is not yet
+  in the installed module; C-03/R-03/R-10 are in the installed loader/daemon. No flags to restore.
+  Reboot required; not performed here.
+
+- 2026-12-21 — Post-reboot validation after stealth2 install: PASS.
+  boot_completed=1; zygote64=1, monitor=0, rezygiskd=1 with modules
+  [hma_oss_zygisk, playintegrityfix, zygisk-sui, zygisk_covector]; zygiskd64 + monitor +
+  three companions running; zn_spoof LKM Live; no processes stuck in T; no version-mismatch or
+  ZN errors in logcat. Status feed: zn modules incl. zygisk_lsposed, lkm=1, lkm_enabled=1,
+  susfs_supported=1, susfs=v2.4.0, auto_safe_mode=0.
+  Remaining: performance batch (C-06 maps cache, R-01 ZN_SPAWN lock scope, R-04 MNS_BUILD lock
+  scope, R-11 status debounce) and P-02 LKM fail-closed rebuild against a 6.12.92 kernel tree.
+
+- 2026-12-21 — Kernel module and performance batch2 done:
+  Regenerated the default kernel tree's release metadata (out/include/config/kernel.release and
+  generated/utsrelease.h) to 6.12.92-... so zn_spoof.ko now has matching vermagic; the kernel
+  source tree itself was not changed. The LKM now includes P-02 fail-closed io-probe registration.
+  Performance batch2: /proc/self/maps snapshot cache in zn_loader; ZN_SPAWN lock scoped to rate
+  limit + fd clone with spawn outside the lock; MNS_BUILD lock released before fork/wait/socket I/O;
+  zn_status.json writes debounced via a single 120 ms background writer.
+  Verification: combined unittest 11/11 OK; loader/LKM/daemon release builds OK; cargo check/clippy
+  clean; zn_spoof.ko vermagic 6.12.92-android16-Arunika-BakaSU-susfs-nomount-4k+.
+  ZIP: combined/out/ReZygisk-ZN-perf2.zip SHA-256 ee2693dfb4925f501d77a936d23552461fa8768ed1a16e2d5c972a0e1b54b781,
+  copied to ~/Documents/. Not installed; no reboot performed.
+
+- 2026-12-21 — Hygiene batch applied:
+  C-08: _load_symtabs bounds-checks .symtab sh_link before dereference and masks gnu_shift2_
+  into the bloom-word bit range; C-12: ifunc struct/define no longer hidden behind __aarch64__.
+  C-09: read_fd() closes extra SCM_RIGHTS fds instead of leaking them.
+  C-10: read_loop_offset() has a 5 s monotonic deadline for endless EAGAIN.
+  C-11: broker_sweep reclaims state-2 slots whose owner has died.
+  P-06: customize.sh aborts clearly on 32-bit-only devices.
+  Verification: combined unittest 12/12 OK; loader/LKM/daemon builds OK; cargo check/clippy clean.
+  ZIP: combined/out/ReZygisk-ZN-hygiene.zip SHA-256 1a8e976aa5db8ebd31b9f22247060b3fa1d702ec4070fadd0912c5db3fb924cb,
+  copied to ~/Documents/. Not installed.
+  Deferred as behavior-changing/high-risk: P-03 KSU feature restore, R-07 RegisterZnChannel id binding,
+  R-08 MNS cache keying, R-09 detached-thread join at shutdown, C-07 mmap noreplace detection.
+
+- 2026-12-21 — Hygiene install: first attempt (1a8e976a…) aborted on the new 32-bit guard because
+  SUPPORTS_64BIT is computed later in customize.sh. Changed the guard to use ARCH directly and
+  rebuilt ReZygisk-ZN-hygiene2.zip SHA-256 897240ce39ed536c0fe92762ce58fe27ca5417c7810c1e9ad1078a25a3346c35.
+  Installed via ksud module install: success, no vermagic warning, zn_spoof.ko verified. No flags
+  to restore. Reboot required; not performed here.
+
+- 2026-12-21 — Behavior batch applied (P-03, R-07, R-08):
+  P-03: post-fs-data snapshots /data/adb/ksu/.feature_config to $MODDIR/ksu_feature_config.bak
+  before first mutation; when stealth/KSU features are disabled it restores the snapshot and runs
+  `ksud feature load`. uninstall.sh does the same before removing the module.
+  R-07: Registry entries now store the module id; RegisterZnChannel validates and forwards it,
+  and registry exposes id_of().
+  R-08: MNS cache is keyed by pid (clean/mounted fds per pid) and cleared on ZygoteRestart.
+  Verification: combined unittest 13/13 OK; cargo check/clippy clean; daemon release build OK;
+  generated ZIP contains snapshot + restore in post-fs-data.sh and restore in uninstall.sh.
+  ZIP: combined/out/ReZygisk-ZN-behavior.zip SHA-256 d4c066d441807476036e15ae4f02cb5885447d7429ac72f3413c21ce94c20a29,
+  copied to ~/Documents/. Not installed.
+  Still deferred: R-09 detached-thread join at shutdown, C-07 MAP_FIXED_NOREPLACE detection,
+  P-08 daemon/libzygisk.so version stamping.
+
+- 2026-12-21 — R-07 enforcement completed:
+  Registry already stored the id; now lib.rs target_id_for() resolves the registered module id for
+  a pid or its ancestor, and start_companion/companion_socket reject non-root callers whose id does
+  not match the registration. Root callers are unchanged. Tests 13/13 OK; cargo check/clippy clean;
+  daemon release build OK. ZIP combined/out/ReZygisk-ZN-r07.zip SHA-256
+  1eee9cf56d6184b566ae4d526a53575424c1b38902ca7e4a1ec67b50e0fc39f2, copied to ~/Documents/.
+  Not installed.
+
+- 2026-12-21 — Installed ReZygisk-ZN-r07.zip via ksud module install: success, no vermagic warning,
+  all files verified. No flags to restore. Reboot required; not performed here.
+
+- 2026-12-21 — DuckDetector finding reported by owner:
+  "Negative ctime delta", High, Source=startup preload, ns/mnt ctime delta=-136000000 ns,
+  mountinfo ctime delta=0 ns. DuckDetector APK strings show an app_zygote preload carrier and an
+  isolated native process comparing /proc/self/ns/mnt and mountinfo with the main process before
+  MainActivity. Our KSU denylist path calls setns(clean namespace) in preSpecialize, so the early
+  preload capture and the later main-process capture can observe different mount namespace inodes
+  with reversed ctimes. This is a detection vector, not yet changed in source.
+
+- 2026-12-21 — LKM namespace ctime spoof implemented with denylist support:
+  zn_spoof.ko now exposes /dev/zn_spoof_ctl (root only) accepting `R`, `C:<0|1>`, `U:<uid>` and
+  keeps up to 128 UID targets. A kretprobe on ns_get_path normalises i_ctime of mount-namespace
+  inodes for denylisted UIDs, so the early app_zygote capture and MainActivity capture compare equal.
+  service.sh now runs combined/overlay/ctime-spoof.sh, which resolves UIDs from HMA scope
+  (/data/misc/hide_my_applist_*/config.json) plus a manual list at
+  /data/adb/modules/rezygisk-zn/ctime_spoof_apps (default com.eltavine.duckdetector).
+  WebUI Settings has an "Add app to denylist" input that persists the package and applies its UID
+  immediately. LKM built with vermagic 6.12.92; ZIP SHA-256
+  f90f8f48ac5653c604bd31fd6e6ff08d0ba145bdbc3dbb70f601be27b469898f, copied to ~/Documents/.
+  Verification: unittest 14/14 OK, node --check OK, LKM build OK. Not installed; no reboot.
+
+- 2026-12-21 — HMA denylist toggle added:
+  WebUI Settings "Use HMA denylist" switch writes/removes $MODDIR/ctime_no_hma and immediately
+  re-runs ctime-spoof.sh. zn_status.sh reports ctime_use_hma. ctime-spoof.sh skips HMA config when
+  the flag is set; manual ctime_spoof_apps list always applies. The script is now shipped in the
+  module root and hash-verified at install. Tests 15/15 OK; node --check OK; ZIP SHA-256
+  c924c4e26084862eee40906e27f5f1d06159b86668036469f63b2842fc5f6068, copied to ~/Documents/.
+  Not installed; no reboot.
+
+- 2026-12-21 — Installed ReZygisk-ZN-ctime2.zip via ksud: success, zn_spoof.ko and ctime-spoof.sh
+  hash-verified, no vermagic warning. Flags restored: none present. Reboot required; not performed.
+
+- 2026-12-21 — DuckDetector ctime delta persisted (-7275999997 ns) after ctime2 install.
+  Root cause likely lstat of the procfs symlink: ns_get_path hook normalises the nsfs inode only.
+  Added a second kretprobe on proc_ns_instantiate to normalise the procfs symlink inode for the
+  same denylisted UIDs. Built and installed ReZygisk-ZN-ctime3.zip SHA-256
+  9c77fe3dc673eaca0aca2c2093904b9f861588e221e995970aa3442bcd3bc045; install verified, no warning.
+  Reboot and rerun DuckDetector required; not performed here.
+
+- 2026-12-21 — WebUI ctime controls updated and installed:
+  "Namespace ctime stealth" moved from Settings to Actions directly under Stealth Module, with a
+  Remove app button for manual denylist entries, and all ctime controls disabled when LKM based
+  stealth is off. Built/installed ReZygisk-ZN-ctime4.zip SHA-256
+  09dcd669543a090bc06be690fd2bc723fee2772ef4b5c8a4afd52abe4b0acb88; install verified.
+  Reboot required; not performed.
+
+- 2026-12-21 — DuckDetector ctime delta reduced to -172 ms but still negative after ctime4.
+  Added a third kretprobe on generic_fillattr to overwrite stat->ctime for procfs symlink and nsfs
+  inodes of denylisted UIDs, covering stat/lstat/statx uniformly. Built/installed
+  ReZygisk-ZN-ctime5.zip SHA-256 609ab64ebb6568d3d3de2c16ee5c3f445e372a5f24b970859b27f0df91974dc2,
+  install verified. Reboot and rerun DuckDetector required; not performed.
+
+- 2026-12-21 — Root cause of persistent ctime detection found and fixed:
+  patch_service inserted ctime-spoof.sh before the FIRST `exit 0` (Magisk-only early return),
+  so on KernelSU the list builder never ran at boot and /dev/zn_spoof_ctl received no UIDs.
+  Direct check: UID 10118 saw real ctime 1797858173 before the fix and 1700000000 after running
+  the list builder manually, confirming hooks work. Changed insertion to the LAST exit and gave
+  ctime-spoof.sh a MODDIR fallback. Installed ReZygisk-ZN-ctime6.zip SHA-256
+  892a4865f4b636e9f49a82e0eeb35a26d3f89cc455f013af6027a87d42583fba; after install, triggered
+  service.sh, verified UID list populated (incl. 10118) and uid 10118 sees ctime 1700000000.
+  DuckDetector can be rerun now; reboot still recommended to verify boot-time wiring.
+
+- 2026-12-21 — Removed redundant ctime hooks:
+  ns_get_path and proc_ns_instantiate kretprobes deleted; generic_fillattr alone is sufficient.
+  Installed ReZygisk-ZN-ctime7.zip SHA-256 9986beb608dbdf6573d635729ab3f132bd41f3f7f8ff77394599e67db58d2b9f,
+  reloaded the LKM, rebuilt the UID list, and verified UID 10118 still sees ctime 1700000000.
+  Tests 15/15 OK, LKM build clean. No device reboot performed in this step.
+
+- 2026-12-21 — Switched ctime spoofing from per-app denylist to global:
+  generic_fillattr now always rewrites ctime of procfs namespace symlinks and nsfs inodes.
+  Removed UID list, /dev/zn_spoof_ctl, ctime-spoof.sh, HMA/manual denylist UI and status field.
+  Tests 14/14 OK, node check OK, LKM build clean. Installed ReZygisk-ZN-ctime-global.zip
+  SHA-256 17e2737399ea17fba3ef1af19cd597ed9425e973e21a5ba5422ea47e2e5c3a8c. The running old LKM
+  could not be unloaded (refcount 1), so reboot is required before verification.
+
+- 2026-12-21 — Post-reboot verification of global ctime build: LKM loaded, /dev/zn_spoof_ctl gone,
+  both root and UID 10118 report /proc/self/ns/mnt ctime 1700000000. So ctime spoofing itself is
+  working; any remaining DuckDetector finding is a different signal and needs its exact text.
+
+- 2026-12-21 — New DuckDetector ctime delta -97859050399999967 ns (~ -97,859,050 s) equals the gap
+  between the real ctime (~1.797e9 s) and our fixed ctime (1.7e9 s). Combined with the earlier
+  "context=stale" marker, this indicates a retained startup-preload measurement captured before
+  global ctime spoofing was active, compared against the current spoofed value. Live stat verification
+  still shows both root and UID 10118 returning 1700000000. Clearing DuckDetector app data is needed
+  to drop the stale measurement; not done without owner approval.
+
+- 2026-12-21 — Cleared com.eltavine.duckdetector app data with owner approval to remove the stale
+  startup-preload ctime measurement. Live ctime spoof remains verified (1700000000).
+
+- 2026-12-21 — DuckDetector stale delta persisted after clearing app data; the startup-preload
+  capture bypasses generic_fillattr. Re-added global (non-per-app) inode ctime normalisation on
+  ns_get_path and proc_ns_instantiate alongside the stat hook. Built/installed
+  ReZygisk-ZN-ctime-global2.zip SHA-256 362c5076d85335d730b914773db0ae5c8729a1123528a67f26fadcb11456bf2c.
+  Reboot required; clear DuckDetector data again after reboot before rerunning the scan.
+
+- 2026-12-21 — Remaining stale ctime source identified as a lingering DuckDetector app_process64
+  (uid 10118, pid 10399) that survived pm clear and retained a real-ctime preload measurement.
+  Killed it, cleared app data again, and verified a fresh uid 10118 stat sees ctime 1700000000.
+  Owner should open DuckDetector fresh; no further module changes made.
+
+- 2026-12-21 — Changed global ctime spoof from fixed 1700000000 to a single real-time value captured
+  at LKM init (spoof_ctime). This avoids a huge mismatch against DuckDetector's retained real-time
+  preload measurement while keeping early and late namespace stats identical. Built/installed
+  ReZygisk-ZN-ctime-real.zip SHA-256 4a473e1ada98a6c75037a52db762f47bf77a62ceb997ef13f47674d6e5e54c89.
+  Reboot required; clear DuckDetector data once more after reboot before rescanning.
+
+- 2026-12-21 — Kernel real clock was wrong (428739 s / 1970); spoof_ctime from ktime_get_real_ts64
+  produced a huge negative delta against userspace 2026 ctime. Added global write-only
+  /dev/zn_spoof_ctl accepting T:<epoch> and ctime-set-time.sh in post-fs-data to push userspace
+  wall-clock seconds after the LKM loads. Built/installed ReZygisk-ZN-ctime-wall.zip SHA-256
+  ac8dc2ca3bacb84c5f9799b7a6da7325b738e7d257bd0b6f9d9d62f8ec2c5f9c. Reboot required; clear
+  DuckDetector data once more after reboot before rescanning.
+
+- 2026-12-21 — ctime-set-time.sh added to service.sh (after clock is set) because post-fs-data runs
+  before userspace time sync and wrote 1970-era 429559. Installed ReZygisk-ZN-ctime-wall2.zip
+  SHA-256 1165e97d5eff6161ff7cb1706fd5a1752861e7c00ceea23f2264abf5c75a75f0. Active service.sh
+  updates after reboot; current ctime was set manually to 1797861818. DuckDetector data cleared
+  again for a fresh baseline.
+
+- 2026-12-21 — Replaced frozen spoof_ctime with a userspace-calibrated offset: /dev/zn_spoof_ctl
+  T:<epoch> computes offset = epoch - kernel real now; every namespace stat returns kernel real time
+  plus that offset, so ctime advances and deltas are non-negative. Built/installed
+  ReZygisk-ZN-ctime-live.zip SHA-256 405bc17547f33de7432685c8d412e6d66635247577a4ac5cffe12f2b4d384cc6.
+  Reboot required; clear DuckDetector data after reboot before rescanning.
+
+- 2026-12-21 — Cheaper LKM variant: removed the global generic_fillattr kretprobe; only the two
+  rare inode hooks (ns_get_path, proc_ns_instantiate) remain, using the userspace-calibrated live
+  offset. Built/installed ReZygisk-ZN-ctime-inodeonly.zip SHA-256
+  74354a2edcd0e961b9dd12ee7b70ced87dc0473808b9aea7e7c1ccbb310c1e38. Reboot required. If
+  DuckDetector still reports negative ctime, next step is moving setns into the app-zygote path.
+
+- 2026-12-21 — Fallback implemented after cheaper LKM spoof failed (-172 ms delta):
+  all ctime spoof hooks, control device and userspace time script removed from LKM/build.
+  hook.c now switches the new child zygote (is_child_zygote) into the clean mount namespace in
+  rz_nativeForkAndSpecialize_pre before the app_zygote preload runs, so preload and MainActivity
+  share one ns/mnt inode. Built/installed ReZygisk-ZN-appzygote.zip SHA-256
+  f57da8a33413e097f7c94877e32e65da2c388b0adb28760315275363e12828a5. Reboot required; clear
+  DuckDetector data after reboot before rescanning.
+
+- 2026-12-21 — App-zygote setns attempt still failed (-216 ms). Direct inspection showed every
+  DuckDetector process has a different ns/mnt inode and increasing ctime; the main process is on
+  an older clean namespace while helpers are on newer ones. Next fix: a module-owned UID list
+  that forces ALL processes of the target UID onto the same clean mount namespace, independent of
+  KernelSU denylist/HMA.
+
+- 2026-12-21 — Added module-owned MNS UID list: hook.c reads /data/adb/modules/rezygisk-zn/mns_uids
+  and forces all processes of those UIDs onto the clean mount namespace; mns-uids.sh builds the
+  list from HMA scope + manual /data/adb/modules/rezygisk-zn/mns_apps at service stage.
+  Built/installed ReZygisk-ZN-mnsuid.zip SHA-256
+  fe65bed90f35d10b84dec892052ef3bf5ee00427a049f231881c361eaab6c0be. Reboot required; clear
+  DuckDetector data after reboot before rescanning.
+
+- 2026-12-21 — Reverted only the failed detection experiments: app-zygote early setns and the
+  module-owned MNS UID list were removed; all other improvements kept. LKM has no ctime hooks.
+  Built/installed ReZygisk-ZN-revert.zip SHA-256
+  f117c1a12121fa6fcc2a1ffc689719a63b4009e561baa2f63818cf08883207de. Tests 14/14 OK, loader and
+  LKM builds clean. Reboot required.
+
+- 2026-12-21 — Restored exact last-validated stealth state: current rebuilt ZIP is byte-identical
+  to ReZygisk-ZN-r07.zip (all entries, including binaries and scripts) after removing the
+  failed app-zygote/MNS/ctime experiments. Installed ReZygisk-ZN-stealth-restore.zip SHA-256
+  1eee9cf56d6184b566ae4d526a53575424c1b38902ca7e4a1ec67b50e0fc39f2. Reboot required.
+
+- 2026-12-21 — Removed the last MNS reference-capture call (update_mnt_ns(Clean, true)) from
+  rz_app_specialize_pre. All ctime/app-zygote/MNS experiments are now gone. Built/installed
+  ReZygisk-ZN-no-mns-dryrun.zip SHA-256
+  5c35408677b352b33dfcf21df36cc9aaac85ad444ca4b4ef6109975b09567dcc. Tests 14/14 OK, build clean.
+  Reboot required.
+
+- 2026-12-21 — Testing whether Covector causes the DuckDetector ctime finding: temporarily disabled
+  zygisk_covector via ksud. `ctl reload` did not drop it from state.json (module list still cached),
+  so a reboot is needed for a clean A/B test. Covector will be re-enabled after the test.
+
+- 2026-12-21 — Covector A/B: DuckDetector finding persisted with zygisk_covector disabled, so
+  Covector is not the cause. Re-enabled Covector; temporarily disabled hma_oss_zygisk for the next
+  A/B test. Reboot required to apply the module state change.
+
+- 2026-12-21 — HMA A/B: owner reported HMA unchanged for days and DuckDetector clean yesterday, so
+  HMA is not the cause. HMA re-enabled. Covector also re-enabled. Next step is A/B against an
+  older saved module build from before the DuckDetector finding appeared.
+
+- 2026-12-21 — Root cause of "sudden detection": installed module binaries match the older clean
+  perf/r07 build; HMA and Covector unchanged for days and both re-enabled. DuckDetector itself was
+  updated twice today from Xiaomi Market; current version 2026.12.21-6080b554f71a (versionCode 1215),
+  lastUpdateTime 2026-12-21 23:00:11. The new app version is the likely source of the stricter
+  ns/mnt ctime finding, not our module changes.
+
+- 2026-12-21 — A/B: installed ReZygisk-ZN-audit-fixes3.zip (same libzygisk.so and zn_spoof.ko as
+  running perf build, older zygiskd 655ae394ae). Vermagic warning is from the old installer using
+  spoofed uname -r; the .ko itself is the matching 99b0a5dde6 build. Reboot required; owner to test
+  banking app detection.
+
+- 2026-12-21 — Root cause A/B confirmed by owner: hygiene2 clean, behavior onward detected. The only
+  binary difference is the daemon's R-08 change (MNS cache keyed by pid). Reverted to one global
+  clean/mounted namespace cache while keeping R-07 id binding and P-03 KSU feature restore.
+  Built/installed ReZygisk-ZN-global-mns.zip SHA-256
+  414cf6a4a70293e8c22c55eedec33bf6042ad4efe5b0fe3bad673c0a2949538a. Tests 14/14, check/clippy
+  clean. Reboot required; owner to retest banking app and DuckDetector.
+
+- 2026-12-21 — CONFIRMED FIX: owner reports banking app and DuckDetector detection gone after
+  reverting the per-pid MNS cache to the global clean/mounted namespace cache. Final installed build
+  ReZygisk-ZN-global-mns.zip SHA-256 414cf6a4a70293e8c22c55eedec33bf6042ad4efe5b0fe3bad673c0a2949538a.
+
+- 2026-12-21 — Phase 3 monitor failure paths applied:
+  RULE-009 crash-loop breaker trips one restart earlier (MAX_RETRY_COUNT 4).
+  RULE-039 daemon re-arms first_process on ZygoteRestart.
+  RULE-044 epoll_create1 and both epoll_ctl registrations are now fatal with cleanup.
+  RULE-048 sigchld tracking stores /proc starttime to reclaim dead/reused pids.
+  RULE-049 tracer parses and validates pid before sending --restart to the daemon.
+  Built/installed ReZygisk-ZN-phase3.zip SHA-256
+  64be227c8ec6adb717549d70506d6e1e09ecae4c13261311bd69301d582423b1. Tests 15/15, cargo check and
+  clippy clean, loader/daemon builds clean. Reboot required; verify no stuck processes afterward.
+
+- 2026-12-22 — Phase 3 post-reboot check: boot OK, no stuck processes, daemon and companions up,
+  monitor diagnostics 213 stops / 0 timeouts / avg 77 µs. LKM was not loaded at boot because a stale
+  /data/adb/modules/rezygisk-zn/stealth_disabled flag was present (leftover from earlier tests), so
+  the boot script correctly skipped insmod and monitor used ptrace fallback. Cleared flag, loaded LKM,
+  switched to kexec mode; verified mode=kexec, LKM Live, 0 stuck processes. Recommended one more
+  reboot to confirm boot-time LKM load.
+
+- 2026-12-22 — Post-reboot verification: boot OK, LKM loaded at boot, monitor mode kexec,
+  zygote64 injected, daemon up, 0 timeouts, 0 stuck processes, stealth flag absent. Phase 3 stable.

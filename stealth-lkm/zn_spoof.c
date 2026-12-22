@@ -222,6 +222,9 @@ static size_t exec_rule_count;
 static struct zn_exec_event exec_queue[ZN_EXEC_QUEUE_SIZE];
 static unsigned int exec_q_head;
 static unsigned int exec_q_tail;
+/* Events already handed to userspace: if the monitor dies before resuming them, release must. */
+static s32 exec_handed_out[ZN_EXEC_QUEUE_SIZE];
+static unsigned int exec_handed_count;
 
 static bool exec_matches_locked(const char *filename) {
   const char *slash, *base;
@@ -303,7 +306,7 @@ static int zn_exec_open(struct inode *inode, struct file *file) {
 
 static int zn_exec_release(struct inode *inode, struct file *file) {
   unsigned long flags;
-  s32 pending[ZN_EXEC_QUEUE_SIZE];
+  s32 pending[ZN_EXEC_QUEUE_SIZE * 2];
   size_t count = 0, i;
 
   atomic_set(&exec_monitor_open, 0);
@@ -313,6 +316,10 @@ static int zn_exec_release(struct inode *inode, struct file *file) {
     pending[count++] = exec_queue[exec_q_tail].pid;
     exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
   }
+  for (i = 0; i < exec_handed_count && count < ZN_EXEC_QUEUE_SIZE * 2; i++) {
+    pending[count++] = exec_handed_out[i];
+  }
+  exec_handed_count = 0;
   exec_rule_count = 0;
   spin_unlock_irqrestore(&exec_lock, flags);
 
@@ -339,6 +346,8 @@ static ssize_t zn_exec_read(struct file *file, char __user *ubuf, size_t len, lo
     if (exec_q_tail != exec_q_head) {
       ev = exec_queue[exec_q_tail];
       exec_q_tail = (exec_q_tail + 1) % ZN_EXEC_QUEUE_SIZE;
+      if (exec_handed_count < ZN_EXEC_QUEUE_SIZE)
+        exec_handed_out[exec_handed_count++] = ev.pid;
       got = true;
     }
     spin_unlock_irqrestore(&exec_lock, flags);
@@ -428,7 +437,7 @@ static struct kretprobe io_kretprobes[] = {
 static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
 
 static int __init zn_spoof_init(void) {
-  int registered = 0;
+  int registered = 0, io_registered = 0;
 
   /* Prefer the non-static proc_* entry points; fall back to do_io_accounting if either fails. */
   for (size_t i = 0; i < 2; i++) {
@@ -436,6 +445,7 @@ static int __init zn_spoof_init(void) {
     if (ret == 0) {
       probe_registered[i] = true;
       registered++;
+      io_registered++;
     } else {
       pr_warn("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
               io_kretprobes[i].kp.symbol_name, ret);
@@ -453,10 +463,18 @@ static int __init zn_spoof_init(void) {
       }
       probe_registered[2] = true;
       registered = 1;
+      io_registered = 1;
     } else {
       pr_warn("%s: register_kretprobe %s failed: %d\n", LOG_TAG,
               io_kretprobes[2].kp.symbol_name, ret);
     }
+  }
+
+  /* No io-accounting probe means the main stealth function is absent; fail closed
+     instead of letting /proc/modules report a loaded but useless module. */
+  if (io_registered == 0) {
+    pr_warn("%s: no io accounting probe available; refusing to load\n", LOG_TAG);
+    return -ENOENT;
   }
 
   {

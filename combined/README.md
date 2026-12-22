@@ -46,5 +46,4 @@ ZN module targets are declared in each module's `zn_modules.txt`:
     name=some_process companion lib/arm64-v8a/libmodule.so
     path=/system/bin/another_process lib/arm64-v8a/libmodule.so
 
-`zn_handoff.c` remains in the ptracer source and has a passing unit suite; the
-monitor uses the native injection path and does not call it.
+The monitor uses the native injection path; there is no separate handoff shim.

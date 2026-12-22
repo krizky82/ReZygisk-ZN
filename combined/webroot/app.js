@@ -542,8 +542,8 @@ function render() {
 
 async function loadData() {
   const result = await exec(`/system/bin/sh ${STATUS}`);
-  if (result.errno !== 0 || !result.stdout) return false;
-  try { data = JSON.parse(result.stdout); return true; } catch { return false; }
+  if (result.errno !== 0 || !result.stdout) { data = null; return false; }
+  try { data = JSON.parse(result.stdout); return true; } catch { data = null; return false; }
 }
 
 async function loadDiag() {
@@ -611,12 +611,13 @@ async function runAction(action) {
   busy = true;
   try {
     switch (action) {
-      case "refresh":
-        await loadData();
-        render();
+      case "refresh": {
+        const ok = await loadData();
         await loadDiag();
-        if (page === "actions") render();
+        if (!ok) toast("Status unavailable");
+        render();
         break;
+      }
       case "logs-reload":
         await loadLogs();
         if (page === "logs") render();

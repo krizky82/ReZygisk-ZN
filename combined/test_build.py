@@ -60,8 +60,10 @@ class BuildNativeOnlyTest(unittest.TestCase):
             "module.prop.sha256": sha(prop.encode()),
             "customize.sh": (
                 b'#!/system/bin/sh\nui_print "old"\n'
+                b'  ui_print "- Device platform: $ARCH"\nfi\n'
                 b'    extract "$ZIPFILE" \'lib/arm64-v8a/libzygisk.so\' "$MODPATH/lib64" true\n'
                 b'    extract "$ZIPFILE" \'machikado.arm64\' "$MODPATH" true\n'
+                b'unzip -o "$ZIPFILE" "webroot/*" -x "*.sha256" -d "$MODPATH"\n'
             ),
             "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\n  chcon u:object_r:system_file:s0 $1\nexit 0\n',
             "service.sh": b'MODDIR=${0%/*}\nexit 0\n',
@@ -151,6 +153,8 @@ class BuildNativeOnlyTest(unittest.TestCase):
                 customize,
             )
             self.assertIn(b'extract "$ZIPFILE" \'zn_spoof.ko\' "$MODPATH" true', customize)
+            self.assertIn(b'webroot/*.sha256', customize)
+            self.assertIn(b'extract "$ZIPFILE" "${rel%.sha256}" "$MODPATH"', customize)
 
             fs_data = z.read("post-fs-data.sh")
             self.assertIn(b"add_sus_map", fs_data)
@@ -287,6 +291,170 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
         self.assertIn("fn decide_connect(", zh)
         self.assertIn("write_all(client, &[0])", zh)
+
+
+    def test_post_modernization_fixes(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        mon = (root / "ReZygisk/loader/src/ptracer/monitor.c").read_text()
+        zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+        app = (root / "combined/webroot/app.js").read_text()
+        bld = (root / "combined/build.py").read_text()
+        readme = (root / "combined/README.md").read_text()
+
+        self.assertEqual(mon.count("HANDOFF_STOP_TIMEOUT_MS, false"), 0)
+        zidx = mon.index("if (tracer == NULL && zn_has_target(program))")
+        self.assertIn("ensure_daemon_created();", mon[zidx:zidx + 400])
+
+        self.assertIn("len as usize >= std::mem::size_of::<Cred>()", zh)
+
+        self.assertIn("data = null;", app)
+        self.assertIn("Status unavailable", app)
+        self.assertIn("const ok = await loadData();\n        await loadDiag();", app)
+
+        self.assertIn('webroot/*.sha256', bld)
+        self.assertIn("/proc/sys/kernel/osrelease", bld)
+        self.assertNotIn("zn_handoff.c", readme)
+
+
+    def test_performance_refactor(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        lib = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
+        reg = (root / "ReZygisk/zygiskd-rs/src/registry.rs").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+        diag = (root / "ReZygisk/zygiskd-rs/src/diag.rs").read_text()
+
+        self.assertIn("pub fn register_snapshot(", reg)
+        self.assertIn("register_snapshot", lib)
+        self.assertIn("r.clone()", lib)
+        self.assertEqual(dm.count("save_mns_fd(pid as i32"), 1)
+        self.assertIn("let json = format_zn_statuses(snapshot);", diag)
+        self.assertIn("fs::write(&tmp, json)", diag)
+
+
+    def test_stability_batch(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
+        ih_c = (root / "ReZygisk/loader/src/injector/inline_hook.c").read_text()
+        ih_h = (root / "ReZygisk/loader/src/injector/inline_hook.h").read_text()
+        zl = (root / "ReZygisk/loader/src/injector/zn_loader.c").read_text()
+        lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
+
+        self.assertIn("static bool set_regs_retry(int pid, struct user_regs_struct *regs)", inj)
+        self.assertIn("if (!set_regs_retry(pid, &backup))", inj)
+        self.assertIn("g_ih_lock_owner", ih_c)
+        self.assertIn("void ih_release_stale_locks(void)", ih_h)
+        self.assertIn("g_comp_lock_owner", zl)
+        self.assertIn("ih_release_stale_locks();", zl)
+        self.assertIn("exec_handed_out", lkm)
+
+
+    def test_stealth_correctness_batch(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
+        h_c = (root / "ReZygisk/loader/src/injector/hyos_runtime.c").read_text()
+        h_h = (root / "ReZygisk/loader/src/injector/hyos_runtime.h").read_text()
+        zl = (root / "ReZygisk/loader/src/injector/zn_loader.c").read_text()
+        dc = (root / "ReZygisk/loader/src/common/daemon.c").read_text()
+        zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+
+        self.assertIn("io_registered", lkm)
+        self.assertIn("if (io_registered == 0)", lkm)
+        self.assertIn("bool zn_hyos_in_child(void)", h_h)
+        self.assertIn("bool zn_hyos_in_child(void)", h_c)
+        self.assertIn("zn_hyos_in_child()", zl)
+        self.assertNotIn("if (getuid() >= 10000)", zl)
+        self.assertIn(".tv_sec = 14", dc)
+        self.assertIn("connect_abstract(name.as_bytes(), 1,", zh)
+        self.assertIn("write_uint8_t(fd, 1)", dc)
+        self.assertIn("version mismatch", zh)
+
+
+    def test_performance_batch2(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        zl = (root / "ReZygisk/loader/src/injector/zn_loader.c").read_text()
+        cp = (root / "ReZygisk/zygiskd-rs/src/companions.rs").read_text()
+        zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+        diag = (root / "ReZygisk/zygiskd-rs/src/diag.rs").read_text()
+
+        self.assertIn("g_maps_cache", zl)
+        self.assertIn("maps_cache_refresh_locked", zl)
+        self.assertIn("pub fn prepare_respawn(", cp)
+        self.assertIn("prepare_respawn", zh)
+        self.assertNotIn("try_respawn", zh)
+        self.assertIn("drop(_build);", dm)
+        self.assertIn("ZN_STATUS_DIRTY", diag)
+
+
+    def test_hygiene_batch(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
+        sock = (root / "ReZygisk/loader/src/common/socket_utils.c").read_text()
+        hy = (root / "ReZygisk/loader/src/injector/hyos_runtime.c").read_text()
+        bld = (root / "combined/build.py").read_text()
+
+        self.assertIn("sh_link < img->header->e_shnum", elf)
+        self.assertIn("gnu_shift2_ % bloom_mask_bits", elf)
+        self.assertIn("close(received_fd)", sock)
+        self.assertIn("CLOCK_MONOTONIC", sock)
+        self.assertIn("st == 2", hy[hy.index("broker_sweep"):hy.index("broker_sweep") + 900])
+        self.assertIn('if [ "$ARCH" != "arm64" ]', bld)
+
+
+    def test_behavior_batch(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        bld = (root / "combined/build.py").read_text()
+        reg = (root / "ReZygisk/zygiskd-rs/src/registry.rs").read_text()
+        lib = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
+        zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+        restore = (root / "combined/overlay/restore-ksu-features.sh")
+
+        self.assertTrue(restore.exists())
+        self.assertIn("ksu_feature_config.bak", bld)
+        self.assertIn("restore-ksu-features.sh", bld)
+        self.assertIn("id: String", reg)
+        self.assertIn("register_target(pid: i32, id: String)", lib)
+        self.assertIn("register(pid as i32, id)", zh)
+        self.assertIn("target_id_for(pid: i32) -> Option<String>", lib)
+        self.assertIn("crate::target_id_for(cred.pid)", zh)
+        self.assertNotIn("MnsCacheEntry", dm)
+        self.assertIn("Mutex<(Option<OwnedFd>, Option<OwnedFd>)>", dm)
+
+
+    def test_ctime_and_mns_reverted(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
+        bld = (root / "combined/build.py").read_text()
+        hook = (root / "ReZygisk/loader/src/injector/hook.c").read_text()
+        start = hook.index("static void rz_nativeForkAndSpecialize_pre")
+        block = hook[start:hook.index("static void rz_nativeForkAndSpecialize_post", start)]
+
+        self.assertNotIn("uid_in_mns_list", hook)
+        self.assertNotIn("update_mnt_ns(Clean, true)", hook)
+        self.assertNotIn("is_child_zygote", block)
+        self.assertNotIn("generic_fillattr", lkm)
+        self.assertNotIn("ns_get_path", lkm)
+        self.assertNotIn("proc_ns_instantiate", lkm)
+        self.assertNotIn("spoof_offset", lkm)
+        self.assertNotIn("zn_spoof_ctl", lkm)
+        self.assertNotIn("mns-uids.sh", bld)
+        self.assertNotIn("ctime-set-time.sh", bld)
+
+
+    def test_phase3_failure_paths(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        mon = (root / "ReZygisk/loader/src/ptracer/monitor.c").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+        main_c = (root / "ReZygisk/loader/src/ptracer/main.c").read_text()
+
+        self.assertIn("#define MAX_RETRY_COUNT 4", mon)
+        self.assertIn("if (!monitor_events_init())", mon)
+        self.assertGreaterEqual(mon.count("if (!monitor_events_register_event("), 2)
+        self.assertIn("sigchld_start", mon)
+        self.assertIn("first_process.store(true", dm)
+        self.assertLess(main_c.index("if (!parse_pid(argv[2], &pid))"),
+                        main_c.index("rezygiskd_zygote_restart()"))
 
 
 if __name__ == "__main__":
