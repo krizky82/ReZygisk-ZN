@@ -492,3 +492,20 @@
   All 18 wiring tests pass. Final zip ReZygisk-ZN-clang24-final.zip sha256
   1a3f942930977ec926815d60616ec6aa50f87b2cee3ca62c6da5f704bd1506c5.
   NOTE: ksud module install kept stale daemon/zn binaries; they were synced from build outputs.
+
+- 2026-12-22 — P-08 (version stamp omits daemon/libzygisk.so) implemented:
+  * C stamp: retained (__attribute__((used, retain))) zksu_build_version in
+    common/elf_util.c and zksu_loader_build_version in injector/entry.c, so all
+    three native libs carry the stamp (libzygisk.so needs its own because it does
+    not pull elf_util.o out of libcommon.a).
+  * Rust daemon: ZKSU_VERSION const via option_env!, emitted in a startup log line;
+    zygiskd/Makefile passes ZKSU_VERSION=$(ZKSU_VERSION); ZKSU_VERSION default added
+    to common.mk so direct sub-make calls get it.
+  * build.py validates all four binaries (zn, ptracer, daemon, libzygisk.so) via
+    build_version(); stale/mismatched stamps abort the build.
+  20 wiring tests OK (incl. functional mismatch rejection), 47 Rust tests OK,
+  cargo check/clippy clean.
+  Post-reboot: version 606-f38cd2b, 2 injections, 0 timeouts, state 0, companions
+  running, 0 stuck, LKM loaded, stamps present in libzygisk.so and zygiskd64.
+  ZIP ReZygisk-ZN-p08.zip sha256 6b019e46171d19f81e244b6627cf90c6ff24549eb51dcc81358694cb7fc3a9b3.
+  Not committed.

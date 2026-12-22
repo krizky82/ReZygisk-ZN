@@ -505,5 +505,33 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("track_worker", diag)
 
 
+    def test_p08_stamps_daemon_and_libzygisk(self):
+        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        bp = (root / "combined/build.py").read_text()
+        elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
+        librs = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
+        dmk = (root / "ReZygisk/zygiskd/Makefile").read_text()
+        dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
+
+        # packaging must validate every shipped native binary, not just the ZN pair
+        self.assertIn('"zygiskd": daemon_bytes', bp)
+        self.assertIn('"libzygisk.so"', bp)
+        # native stamp survives LTO/strip
+        self.assertIn("zksu_build_version", elf)
+        self.assertIn("__attribute__((used, retain))", elf)
+        # rust daemon stamp comes from the build environment and is emitted at startup
+        self.assertIn('option_env!("ZKSU_VERSION")', librs)
+        self.assertIn("ZKSU_VERSION=", dmk)
+        self.assertIn("ZKSU_VERSION", dm)
+
+
+    def test_p08_rejects_mismatched_daemon_stamp(self):
+        self.loader.write_bytes(self.loader_bytes + b"v1.0.0-606-aaaaaaa-release")
+        self.daemon.write_bytes(self.daemon_bytes + b"v1.0.0-607-bbbbbbb-release")
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"different build versions", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

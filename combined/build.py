@@ -217,7 +217,25 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
     if not is_aarch64_elf(lkm_bytes, expected_type=1) or b"vermagic=" not in lkm_bytes:
         sys.exit("zn_spoof.ko must be an aarch64 relocatable kernel module (ET_REL with vermagic)")
 
-    version = build_version({"libzygisk_zn.so": loader_bytes, "libzygisk_ptrace.so": ptracer_bytes})
+    # ZYGISK_SO_ARM64 is resolved before the version check so every shipped native
+    # binary can be stamped-verified, not just the two ZN libraries (P-08).
+    zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
+    zb = None
+    if zygisk_so:
+        zb = Path(zygisk_so).read_bytes()
+        if not is_aarch64_elf(zb):
+            sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
+        if REBRAND_MARK not in zb:
+            sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
+
+    version_blobs = {
+        "libzygisk_zn.so": loader_bytes,
+        "libzygisk_ptrace.so": ptracer_bytes,
+        "zygiskd": daemon_bytes,
+    }
+    if zb is not None:
+        version_blobs["libzygisk.so"] = zb
+    version = build_version(version_blobs)
 
     tmp_out = f"{out_path}.tmp"
     try:
@@ -257,13 +275,7 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
             # The upstream release's arm64 libzygisk.so hardcodes /data/adb/rezygisk, but
             # our daemon/ptracer/loader use the rebranded /data/adb/rezygisk-zn. Zygote must
             # run OUR rebuilt libzygisk.so or it talks to a stale socket (EACCES).
-            zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
-            if zygisk_so:
-                zb = Path(zygisk_so).read_bytes()
-                if not is_aarch64_elf(zb):
-                    sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
-                if REBRAND_MARK not in zb:
-                    sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
+            if zb is not None:
                 written["lib/arm64-v8a/libzygisk.so"] = zb
                 written["lib/arm64-v8a/libzygisk.so.sha256"] = sha(zb)
             elif REBRAND_MARK not in rz.read("lib/arm64-v8a/libzygisk.so"):
