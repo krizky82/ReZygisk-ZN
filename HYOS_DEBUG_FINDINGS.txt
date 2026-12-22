@@ -530,3 +530,15 @@
     to match. 21 wiring tests OK.
   ZIP ReZygisk-ZN-reflection.zip sha256 59a5d44ef68f1c0ef08e947fcac68b98a6eb70123e3b0887bca3a824937c28b0.
   Not committed.
+
+- 2026-12-22 — Monitor respawn supervisor (RULE-035) added to post-fs-data.sh via
+  combined/build.py::patch_post_fs_data: replaces the one-shot background monitor
+  launch with zn_monitor_supervise(), which waits on the monitor and respawns it
+  only on non-zero exit (crash), at most 3 times per 60 s. Exit code 0 (ctl exit)
+  or disable/remove flags stop the loop cleanly. errexit-safe (wait || rc=$?).
+  Verification: 39 wiring tests OK + mksh -n syntax check; functional mock tests
+  gave 3 launches for transient failures, 4 (1+3 bounded respawns) for permanent
+  failures, 0 when disabled. Live A/B: SIGKILL on monitor pid 2011 -> supervisor
+  pid 2006 respawned pid 17230, kexec /dev/zn_exec re-acquired, 0 stuck T, state 0.
+  ZIP ReZygisk-ZN-monitor-respawn.zip sha256 79745977c704495870e4a4e58aee39ea7e1c7b0a35f03cffc6207376f2a647ed.
+  Not committed.

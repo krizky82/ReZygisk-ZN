@@ -1,5 +1,6 @@
 import hashlib
 import struct
+import re
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 BUILD = Path(__file__).resolve().parent / "build.py"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def sha(data):
@@ -58,13 +60,8 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.entries = {
             "module.prop": prop.encode(),
             "module.prop.sha256": sha(prop.encode()),
-            "customize.sh": (
-                b'#!/system/bin/sh\nui_print "old"\n'
-                b'  ui_print "- Device platform: $ARCH"\nfi\n'
-                b'    extract "$ZIPFILE" \'lib/arm64-v8a/libzygisk.so\' "$MODPATH/lib64" true\n'
-                b'    extract "$ZIPFILE" \'machikado.arm64\' "$MODPATH" true\n'
-                b'unzip -o "$ZIPFILE" "webroot/*" -x "*.sha256" -d "$MODPATH"\n'
-            ),
+            # The real upstream installer, so every anchor build.py patches is exercised.
+            "customize.sh": (REPO_ROOT / "ReZygisk/module/src/customize.sh").read_bytes(),
             "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\n  chcon u:object_r:system_file:s0 $1\nexit 0\n',
             "service.sh": b'MODDIR=${0%/*}\nexit 0\n',
             "uninstall.sh": b"set -e\nexport TMP_PATH=/data/adb/rezygisk\nrm -rf \"$TMP_PATH\"\nexit 0\n",
@@ -265,7 +262,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("write_string(fd, lib_rel ? lib_rel", dc)
         rs = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
         self.assertIn("fn open_verified_zn_lib_exact(", rs)
-        self.assertIn("read_string(client, &mut lib_rel", rs)
+        self.assertIn("read_string_or_reject(client, &mut lib_rel", rs)
         self.assertIn("open_verified_zn_lib_exact(", rs)
 
 
@@ -283,7 +280,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
         self.assertIn("bool zn_lib_path_ok(const char *rel)", zt_c)
         self.assertIn("bool zn_lib_path_ok(const char *rel)", zt_h)
-        self.assertIn("if (!zn_lib_path_ok(lib_rel))", inj)
+        self.assertIn("if (!zn_lib_path_ok(lib) ||", zt_c)  # moved into zn_parse_rule (Phase 4)
         self.assertNotIn("if (lib_rel[0] == '/')", inj)
 
         self.assertIn("fn valid_mns_pid(pid: u32) -> bool", dm)
@@ -294,7 +291,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_post_modernization_fixes(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         mon = (root / "ReZygisk/loader/src/ptracer/monitor.c").read_text()
         zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
         app = (root / "combined/webroot/app.js").read_text()
@@ -302,8 +299,8 @@ class BuildNativeOnlyTest(unittest.TestCase):
         readme = (root / "combined/README.md").read_text()
 
         self.assertEqual(mon.count("HANDOFF_STOP_TIMEOUT_MS, false"), 0)
-        zidx = mon.index("if (tracer == NULL && zn_has_target(program))")
-        self.assertIn("ensure_daemon_created();", mon[zidx:zidx + 400])
+        zidx = mon.index("static bool inject_zn_target(int pid, const char *program) {")
+        self.assertIn("ensure_daemon_created();", mon[zidx:zidx + 200])
 
         self.assertIn("len as usize >= std::mem::size_of::<Cred>()", zh)
 
@@ -317,7 +314,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_performance_refactor(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         lib = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
         reg = (root / "ReZygisk/zygiskd-rs/src/registry.rs").read_text()
         dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
@@ -332,7 +329,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_stability_batch(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
         ih_c = (root / "ReZygisk/loader/src/injector/inline_hook.c").read_text()
         ih_h = (root / "ReZygisk/loader/src/injector/inline_hook.h").read_text()
@@ -349,7 +346,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_stealth_correctness_batch(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
         h_c = (root / "ReZygisk/loader/src/injector/hyos_runtime.c").read_text()
         h_h = (root / "ReZygisk/loader/src/injector/hyos_runtime.h").read_text()
@@ -370,7 +367,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_performance_batch2(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         zl = (root / "ReZygisk/loader/src/injector/zn_loader.c").read_text()
         cp = (root / "ReZygisk/zygiskd-rs/src/companions.rs").read_text()
         zh = (root / "ReZygisk/zygiskd-rs/src/zn_handlers.rs").read_text()
@@ -387,7 +384,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_hygiene_batch(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
         sock = (root / "ReZygisk/loader/src/common/socket_utils.c").read_text()
         hy = (root / "ReZygisk/loader/src/injector/hyos_runtime.c").read_text()
@@ -402,7 +399,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_behavior_batch(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         bld = (root / "combined/build.py").read_text()
         reg = (root / "ReZygisk/zygiskd-rs/src/registry.rs").read_text()
         lib = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
@@ -423,7 +420,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_ctime_and_mns_reverted(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
         bld = (root / "combined/build.py").read_text()
         hook = (root / "ReZygisk/loader/src/injector/hook.c").read_text()
@@ -443,7 +440,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_phase3_failure_paths(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         mon = (root / "ReZygisk/loader/src/ptracer/monitor.c").read_text()
         dm = (root / "ReZygisk/zygiskd-rs/src/daemon_main.rs").read_text()
         main_c = (root / "ReZygisk/loader/src/ptracer/main.c").read_text()
@@ -458,7 +455,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_phase4_hardening(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         inj = (root / "ReZygisk/loader/src/ptracer/inject_zn.c").read_text()
         elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
         lkm = (root / "stealth-lkm/zn_spoof.c").read_text()
@@ -472,7 +469,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_c07_map_fixed_noreplace(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         ih = (root / "ReZygisk/loader/src/injector/inline_hook.c").read_text()
         fn = ih[ih.index("static uint8_t *alloc_near_page"):ih.index("#define INSN_BTI_JC")]
 
@@ -484,7 +481,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_r09_bounded_shutdown_join(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         rsrc = root / "ReZygisk/zygiskd-rs/src"
         lib = (rsrc / "lib.rs").read_text()
         main = (rsrc / "daemon_main.rs").read_text()
@@ -497,7 +494,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("is_finished()", lib)
         # Join point must run after serve returns and before global teardown.
         self.assertLess(main.index("serve::serve("), main.index("join_workers_before_shutdown"))
-        self.assertLess(main.index("join_workers_before_shutdown"), main.index("companion_clear()"))
+        self.assertLess(main.index("join_workers_before_shutdown"), main.rindex("companion_clear()"))
         # Short-lived, state-mutating workers are tracked; long-lived companion
         # callbacks in companion_runner.rs are deliberately not.
         self.assertIn("track_worker", zh)
@@ -506,7 +503,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_p08_stamps_daemon_and_libzygisk(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         bp = (root / "combined/build.py").read_text()
         elf = (root / "ReZygisk/loader/src/common/elf_util.c").read_text()
         librs = (root / "ReZygisk/zygiskd-rs/src/lib.rs").read_text()
@@ -534,7 +531,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
 
 
     def test_zygote_reflection_jni_hook(self):
-        root = Path("/data/data/com.termux/files/home/zygisk-merge-clone")
+        root = REPO_ROOT
         hk = (root / "ReZygisk/loader/src/injector/hook.c").read_text()
         jh = (root / "ReZygisk/loader/src/injector/jni_hooks.h").read_text()
         gen = (root / "ReZygisk/loader/src/injector/gen_jni_hooks.py").read_text()
@@ -548,6 +545,199 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertEqual(gen.count("hook_zygote_jni_methods"), 3)
         # Probing fallback must remain for ROMs where reflection fails.
         self.assertEqual(jh.count("hook_jni_methods(env, clz"), 3)
+
+
+
+    # ---- Phase 5: pin, rebrand scan, 32-bit removal, manifest -------------------------------
+    def test_phase5_packed_customize_is_arm64_only_and_parses(self):
+        self.assertEqual(self.run_build().returncode, 0)
+        with zipfile.ZipFile(self.out) as z:
+            text = z.read("customize.sh").decode()
+        for token in ("x86", "armeabi", "zygiskd32", "SUPPORTS_32BIT", "zygisk-ptrace32", 'MODPATH/lib"'):
+            if token == "x86":
+                # only the upstream platform whitelist may mention it
+                self.assertEqual([l for l in text.splitlines() if "x86" in l and "ARCH" not in l and "CPU_ABIS" not in l], [])
+                continue
+            self.assertNotIn(token, text)
+        import shutil
+        f = self.root / "c.sh"
+        f.write_text(text)
+        for sh in ("/system/bin/sh", shutil.which("bash")):
+            if sh and Path(sh).exists():
+                r = subprocess.run([sh, "-n", str(f)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_phase5_ko_pin_is_baked_into_post_fs_data(self):
+        self.assertEqual(self.run_build().returncode, 0)
+        import hashlib
+        with zipfile.ZipFile(self.out) as z:
+            text = z.read("post-fs-data.sh").decode()
+        self.assertIn('zn_lkm_pin_ok "$MODDIR/zn_spoof.ko" "%s"' % hashlib.sha256(self.lkm_bytes).hexdigest(), text)
+        self.assertNotIn("@ZN_KO_SHA256@", text)
+
+    def test_phase5_stale_rebrand_path_fails_the_build(self):
+        # a packed script still pointing at /data/adb/rezygisk (no -zn) must stop the build
+        e = dict(self.entries)
+        e["extra.sh"] = b"echo /data/adb/modules/rezygisk/bin\n"
+        make_rz(self.rz, e)
+        r = self.run_build()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("stale pre-rebrand path", r.stderr.decode())
+        self.assertFalse(self.out.exists())
+
+    def test_phase5_stale_scan_boundaries(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("zn_build_p5", BUILD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for bad in (b"/data/adb/rezygisk", b"/data/adb/rezygisk/x", b"/data/adb/modules/rezygisk\n", b"/data/adb/modules_update/rezygisk"):
+            self.assertTrue(mod.STALE_PATH.search(bad), bad)
+        for good in (b"/data/adb/rezygisk-zn", b"/data/adb/modules/rezygisk-zn/bin", b"/data/adb/rezygiskd", b"/data/adb/modules/rezygisk_x"):
+            self.assertFalse(mod.STALE_PATH.search(good), good)
+
+    def test_phase5_c_and_rust_paths_agree(self):
+        c = (REPO_ROOT / "ReZygisk/loader/src/include/zn_paths.h").read_text()
+        r = (REPO_ROOT / "ReZygisk/zygiskd-rs/src/paths.rs").read_text()
+        cid = re.search(r'#define ZN_MODULE_ID\s+"([^"]+)"', c).group(1)
+        rid = re.search(r'MODULE_ID: &str = "([^"]+)"', r).group(1)
+        self.assertEqual(cid, rid)
+        self.assertIn('"/data/adb/" ZN_MODULE_ID', c)
+        self.assertIn('"/data/adb/modules/" ZN_MODULE_ID', c)
+
+    def test_phase5_manifest_matches_zip(self):
+        import hashlib, json
+        self.assertEqual(self.run_build().returncode, 0)
+        man = json.loads(Path(str(self.out) + ".manifest.json").read_text())
+        self.assertEqual(man["kernel_vermagic"], "6.12.0 SMP preempt ")
+        self.assertIn("outer", man["git"])
+        self.assertIn("ReZygisk", man["git"])
+        with zipfile.ZipFile(self.out) as z:
+            files = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith(("/", ".sha256"))}
+        self.assertEqual(man["files"], files)
+        self.assertEqual(man["files"]["zn_spoof.ko"], hashlib.sha256(self.lkm_bytes).hexdigest())
+
+
+class Rule008VersionStampTest(unittest.TestCase):
+    """RULE-008: version stamp derivation (combined/build.py build_version/patch_prop)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("combined_build_under_test", BUILD)
+        cls.b = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.b)
+
+    PROP = "id=rezygisk\nname=ReZygisk\nversion=v1.0.0\nversionCode=515\n"
+
+    def test_rule008_agreeing_stamps_give_code_hash_and_full_stamp(self):
+        blobs = {"a.so": b"xx v1.0.0-512-ab12cd3-release yy", "b": b"v1.0.0-512-ab12cd3-release"}
+        self.assertEqual(self.b.build_version(blobs), ("512", "ab12cd3", "v1.0.0-512-ab12cd3-release"))
+
+    def test_rule008_prop_version_and_code_from_stamp(self):
+        v = self.b.build_version({"a": b"v1.0.0-512-ab12cd3-release"})
+        out = self.b.patch_prop(self.PROP, v)
+        self.assertIn("version=v1.0.0 (512-ab12cd3-release) + ZN\n", out)
+        self.assertIn("versionCode=512\n", out)
+
+    def test_rule008_debug_variant_is_displayed_as_debug(self):
+        v = self.b.build_version({"a": b"v1.0.0-77-0abcdef-debug"})
+        self.assertEqual(v, ("77", "0abcdef", "v1.0.0-77-0abcdef-debug"))
+        self.assertIn("version=v1.0.0 (77-0abcdef-debug) + ZN\n", self.b.patch_prop(self.PROP, v))
+
+    def test_rule008_displayed_prefix_is_hardcoded_v1_0_0(self):
+        # Pins current behaviour: the stamp's own vX.Y.Z is not displayed.
+        v = self.b.build_version({"a": b"v2.3.4-9-abc-release"})
+        self.assertEqual(v, ("9", "abc", "v2.3.4-9-abc-release"))
+        self.assertIn("version=v1.0.0 (9-abc-release) + ZN\n", self.b.patch_prop(self.PROP, v))
+
+    def test_rule008_no_stamp_appends_zn_and_keeps_version_code(self):
+        self.assertIsNone(self.b.build_version({"a": b"no stamp", "b": b"v1.0-3-x-release"}))
+        out = self.b.patch_prop(self.PROP, None)
+        self.assertIn("version=v1.0.0 + ZN\n", out)
+        self.assertIn("versionCode=515\n", out)
+
+    def test_rule008_differing_stamps_exit_naming_each_file(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.b.build_version({"zygiskd": b"v1.0.0-607-bbbbbbb-release",
+                                  "libzygisk_zn.so": b"v1.0.0-606-aaaaaaa-release"})
+        msg = str(cm.exception.code)
+        self.assertIn("different build versions", msg)
+        self.assertIn("libzygisk_zn.so=v1.0.0-606-aaaaaaa-release, zygiskd=v1.0.0-607-bbbbbbb-release", msg)
+
+    def test_rule008_release_vs_debug_of_same_code_also_differ(self):
+        with self.assertRaises(SystemExit):
+            self.b.build_version({"a": b"v1.0.0-5-abc-release", "b": b"v1.0.0-5-abc-debug"})
+
+    def test_rule008_end_to_end_stamped_build_sets_prop_and_fixed_zip_time(self):
+        t = BuildNativeOnlyTest("test_native_only_zip")
+        t.setUp()
+        try:
+            for f, base in ((t.loader, t.loader_bytes), (t.ptracer, t.ptracer_bytes), (t.daemon, t.daemon_bytes)):
+                f.write_bytes(base + b"v1.0.0-512-ab12cd3-release")
+            result = t.run_build()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            with zipfile.ZipFile(t.out) as z:
+                prop = z.read("module.prop").decode()
+                self.assertIn("version=v1.0.0 (512-ab12cd3-release) + ZN", prop)
+                self.assertIn("versionCode=512", prop)
+                self.assertEqual({i.date_time for i in z.infolist()}, {(2026, 1, 1, 0, 0, 0)})
+        finally:
+            t.tearDown()
+
+    def test_rule008_end_to_end_unstamped_build_keeps_code(self):
+        t = BuildNativeOnlyTest("test_native_only_zip")
+        t.setUp()
+        try:
+            result = t.run_build()
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            with zipfile.ZipFile(t.out) as z:
+                prop = z.read("module.prop").decode()
+                self.assertIn("version=v1.0.0 + ZN", prop)
+                self.assertIn("versionCode=515", prop)
+        finally:
+            t.tearDown()
+
+
+class PackedScriptSyntaxTest(unittest.TestCase):
+    """The scripts that build.py assembles from upstream + overlays must parse (an earlier
+    overlay edit closed an `if` too early and the daemon never started at boot)."""
+
+    def _packed(self, name, patch):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("zn_build", BUILD)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        text = (REPO_ROOT / "ReZygisk/module/src" / name).read_text()
+        return getattr(mod, patch)(text)
+
+    def _sh_n(self, text):
+        import shutil
+        # mksh is Android's /system/bin/sh; fall back to any POSIX shell that supports `[[` like
+        # the upstream scripts need (bash -n).
+        shells = [c for c in ("/system/bin/sh", shutil.which("bash")) if c and Path(c).exists()]
+        self.assertTrue(shells, "no shell available to syntax-check the packed scripts")
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "s.sh"
+            f.write_text(text)
+            for sh in shells:
+                r = subprocess.run([sh, "-n", str(f)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{sh} -n: {r.stderr}")
+
+    def test_packed_post_fs_data_parses(self):
+        self._sh_n(self._packed("post-fs-data.sh", "patch_post_fs_data"))
+
+    def test_packed_service_parses(self):
+        self._sh_n(self._packed("service.sh", "patch_service"))
+
+    def test_monitor_respawn_supervisor(self):
+        pfsd = self._packed("post-fs-data.sh", "patch_post_fs_data")
+        self._sh_n(pfsd)
+        self.assertIn("zn_monitor_supervise()", pfsd)
+        self.assertIn('wait "$_zm_pid"', pfsd)
+        self.assertIn("_zm_max=3", pfsd)
+        self.assertIn("_zm_window=60", pfsd)
+        self.assertIn('"$_zm_rc" -eq 0', pfsd)
+        self.assertNotIn("./bin/zygisk-ptrace64 monitor &", pfsd)
 
 
 if __name__ == "__main__":

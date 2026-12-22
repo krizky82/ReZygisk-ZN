@@ -2,19 +2,48 @@
 
 # --- boot-loop auto-safe-mode guard -----------------------------------------
 # Counts incomplete boots; cleared by service.sh once sys.boot_completed=1.
-# After 3 consecutive incomplete boots, disable HyperOS hooks and LKM stealth.
+# After 3 consecutive incomplete boots, disable HyperOS hooks and LKM stealth. Flags the guard
+# creates are listed in .auto_safe_mode so service.sh can lift exactly those after 3 good boots;
+# flags the owner set by hand are never listed and never lifted.
+# >>> zn_bootguard_boot_start
+zn_bootguard_boot_start() {
+  _zd="$1"
+  _zn=0
+  if [ -f "$_zd/.boot_attempts" ]; then
+    _zn=$(/system/bin/cat "$_zd/.boot_attempts" 2>/dev/null || true)
+    case "$_zn" in ''|*[!0-9]*) _zn=0 ;; esac
+    # The previous boot never completed: the run of good boots is broken.
+    if [ "$_zn" -ge 1 ]; then /system/bin/rm -f "$_zd/.good_boots" 2>/dev/null || true; fi
+  fi
+  _zn=$((_zn + 1))
+  printf '%s\n' "$_zn" > "$_zd/.boot_attempts" 2>/dev/null || true
+  if [ "$_zn" -ge 3 ]; then
+    : >> "$_zd/.auto_safe_mode" 2>/dev/null || true
+    for _zf in skip_hyos stealth_disabled; do
+      if [ ! -f "$_zd/$_zf" ]; then
+        /system/bin/touch "$_zd/$_zf" 2>/dev/null && printf '%s\n' "$_zf" >> "$_zd/.auto_safe_mode" 2>/dev/null || true
+      fi
+    done
+  fi
+}
+# <<< zn_bootguard_boot_start
+# >>> zn_lkm_pin_ok
+# Pin check for zn_spoof.ko: build.py bakes the packaged module's SHA-256 into this script, and the
+# module is only loaded when the file on disk still matches. This catches a corrupt or half-applied
+# update; it is not a defence against a root attacker, who can also edit this script.
+# Returns 0 when "$1" hashes to "$2". An update is a new zip, which carries a new pin.
+zn_lkm_pin_ok() {
+  _zk="$1"
+  _zp="$2"
+  [ -n "$_zp" ] || return 1
+  _zh=$(/system/bin/sha256sum "$_zk" 2>/dev/null) || return 1
+  _zh=${_zh%% *}
+  [ -n "$_zh" ] && [ "$_zh" = "$_zp" ]
+}
+# <<< zn_lkm_pin_ok
+# The "if" below stays open: it wraps the rest of this overlay (closed by build.py's end marker).
 if [ -n "$MODDIR" ] && [ -d "$MODDIR" ]; then
-BOOT_COUNT_FILE="$MODDIR/.boot_attempts"
-BOOT_ATTEMPTS=0
-if [ -f "$BOOT_COUNT_FILE" ]; then
-  BOOT_ATTEMPTS=$(/system/bin/cat "$BOOT_COUNT_FILE" 2>/dev/null || true)
-  case "$BOOT_ATTEMPTS" in ''|*[!0-9]*) BOOT_ATTEMPTS=0 ;; esac
-fi
-BOOT_ATTEMPTS=$((BOOT_ATTEMPTS + 1))
-printf '%s\n' "$BOOT_ATTEMPTS" > "$BOOT_COUNT_FILE" 2>/dev/null || true
-if [ "$BOOT_ATTEMPTS" -ge 3 ]; then
-  /system/bin/touch "$MODDIR/skip_hyos" "$MODDIR/stealth_disabled" "$MODDIR/.auto_safe_mode" 2>/dev/null || true
-fi
+zn_bootguard_boot_start "$MODDIR"
 
 # Bound every external call so a hung ksud/susfs can never stall post-fs-data.
 ZN_TMO=""
@@ -24,9 +53,13 @@ ZN_TMO=""
 /system/bin/rm -f "$MODDIR/.lkm_err" 2>/dev/null || true
 if [ -f "$MODDIR/zn_spoof.ko" ] && [ -x /data/adb/ksu/bin/ksud ]; then
   if [ ! -f "$MODDIR/stealth_disabled" ]; then
-    LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
-      printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
-    }
+    if zn_lkm_pin_ok "$MODDIR/zn_spoof.ko" "@ZN_KO_SHA256@"; then
+      LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
+        printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
+      }
+    else
+      printf '%s\n' "zn_spoof.ko does not match the SHA-256 pinned at build time; not loaded (reinstall the module zip)" > "$MODDIR/.lkm_err" 2>/dev/null || true
+    fi
   fi
 fi
 # --- SUSFS / KernelSU stealth integration -----------------------------------

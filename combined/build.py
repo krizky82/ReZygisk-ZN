@@ -8,6 +8,8 @@ upstream ones, otherwise the monitor never injects the ZN loader or its companio
 No ZNNext module or znnd is bundled.
 """
 import hashlib
+import json
+import subprocess
 import os
 import re
 import sys
@@ -16,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 OVERLAY = ROOT / "overlay"
+REPO_ROOT = ROOT.parent
 WEBROOT = ROOT / "webroot"
 REBRAND_MARK = b"/data/adb/rezygisk-zn"
 DROPPED = re.compile(r"^(misaki\.sig|machikado\.[^/]+|(?:bin|lib)/(?:armeabi-v7a|x86|x86_64)/.*)$")
@@ -81,8 +84,24 @@ def patch_customize(text: str) -> str:
 
     # The machikado/misaki files are dropped, so their extract calls must go too.
     text = re.sub(r"^\s*extract \"\$ZIPFILE\" '(?:machikado\.[^']+|misaki\.sig)'.*\n", "", text, flags=re.M)
-    # Arm64-only build: skip 32-bit binary extraction even on 32-bit-capable devices.
-    text = text.replace("SUPPORTS_32BIT=true\n", "SUPPORTS_32BIT=false\n")
+    # Arm64-only build (Q14): drop every 32-bit / x86 branch from the packaged installer instead
+    # of leaving them dead behind SUPPORTS_32BIT=false. Upstream customize.sh is untouched.
+    detect32 = re.compile(
+        r'if \[\[ "\$CPU_ABIS" == \*"x86"\* && "\$CPU_ABIS" != "x86_64" \|\| "\$CPU_ABIS" == \*"armeabi"\* \]\]; then\n'
+        r'  SUPPORTS_32BIT=true\n  ui_print "- Device supports 32-bit"\nfi\n\n'
+    )
+    text, n = detect32.subn("", text, count=1)
+    assert n == 1, "customize.sh: 32-bit detection block not found"
+    text = text.replace("SUPPORTS_32BIT=false\n", "", 1)
+    mk32 = 'if [ "$SUPPORTS_32BIT" = true ]; then\n  mkdir "$MODPATH/lib"\nfi\n\n'
+    assert mk32 in text, "customize.sh: 32-bit mkdir block not found"
+    text = text.replace(mk32, "", 1)
+    perm32 = 'if [ "$SUPPORTS_32BIT" = true ]; then\n  set_perm_recursive "$MODPATH/lib" 0 0 0755 0644 u:object_r:system_lib_file:s0\nfi\n\n'
+    assert perm32 in text, "customize.sh: 32-bit permission block not found"
+    text = text.replace(perm32, "", 1)
+    a = text.index('if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then')
+    b = text.index('  if [ "$SUPPORTS_64BIT" = true ]; then\n    ui_print "- Extracting arm64 libraries"', a)
+    text = text[:a] + 'if [ "$ARCH" = "arm64" ]; then\n' + text[b:]
 
     # upstream puts 64-bit libs in lib64/ and only extracts known files.
     lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"
@@ -119,10 +138,15 @@ def patch_customize(text: str) -> str:
     return text.replace(webroot_line, verified_webroot, 1)
 
 
-def patch_post_fs_data(text: str) -> str:
+def patch_post_fs_data(text: str, ko_sha256: str | None = None) -> str:
     needle = "MODDIR=${0%/*}\n"
     assert needle in text, "post-fs-data.sh: MODDIR line not found"
-    text = text.replace(needle, needle + (OVERLAY / "susfs-post-fs-data.sh").read_text(), 1)
+    overlay = (OVERLAY / "susfs-post-fs-data.sh").read_text()
+    if ko_sha256 is not None:
+        assert re.fullmatch(r"[0-9a-f]{64}", ko_sha256), "ko pin must be a lowercase SHA-256"
+        assert overlay.count("@ZN_KO_SHA256@") == 1, "overlay: .ko pin placeholder missing"
+        overlay = overlay.replace("@ZN_KO_SHA256@", ko_sha256)
+    text = text.replace(needle, needle + overlay, 1)
 
     # Snapshot the kernel feature config once, before our first mutation.
     feature_guard = 'if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ]'
@@ -149,7 +173,55 @@ def patch_post_fs_data(text: str) -> str:
     assert old_tmp in text, "post-fs-data.sh: TMP_PATH line not found"
     text = text.replace(old_tmp, "export TMP_PATH=/data/adb/rezygisk-zn\n", 1)
     old_chcon = "  chcon u:object_r:system_file:s0 $1\n"
-    return text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n")
+    text = text.replace(old_chcon, "  chcon u:object_r:system_file:s0 $1 2>/dev/null || true\n")
+
+    # INFO: Bounded monitor respawn supervisor (RULE-035). A crashed monitor
+    #       (non-zero exit) is restarted up to 3 times per 60 s; exit code 0
+    #       (ctl exit) or a disabled module ends the loop cleanly.
+    mon_launch = (
+        'if [[ "$CPU_ABIS" == *"arm64-v8a"* || "$CPU_ABIS" == *"x86_64"* ]]; then\n'
+        '  ./bin/zygisk-ptrace64 monitor &\n'
+        'else\n'
+        '  # INFO: Device is 32-bit only\n'
+        '\n'
+        '  ./bin/zygisk-ptrace32 monitor &\n'
+        'fi\n'
+    )
+    if mon_launch not in text:
+        return text
+    supervisor = (
+        '# INFO: Bounded monitor respawn supervisor: restart a crashed monitor\n'
+        '#       (non-zero exit) at most 3 times in 60 s; exit code 0 (ctl exit)\n'
+        '#       or a disabled module stops the loop.\n'
+        'zn_monitor_supervise() {\n'
+        '  _zm_bin="$MODDIR/bin/zygisk-ptrace64"\n'
+        '  _zm_max=3\n'
+        '  _zm_window=60\n'
+        '  _zm_count=0\n'
+        '  _zm_start=$(/system/bin/date +%s 2>/dev/null || date +%s)\n'
+        '  while [ -x "$_zm_bin" ]; do\n'
+        '    if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then break; fi\n'
+        '    "$_zm_bin" monitor &\n'
+        '    _zm_pid=$!\n'
+        '    _zm_rc=0\n'
+        '    wait "$_zm_pid" || _zm_rc=$?\n'
+        '    if [ "$_zm_rc" -eq 0 ]; then break; fi\n'
+        '    _zm_now=$(/system/bin/date +%s 2>/dev/null || date +%s)\n'
+        '    if [ $((_zm_now - _zm_start)) -ge "$_zm_window" ]; then\n'
+        '      _zm_count=0\n'
+        '      _zm_start=$_zm_now\n'
+        '    fi\n'
+        '    _zm_count=$((_zm_count + 1))\n'
+        '    if [ "$_zm_count" -gt "$_zm_max" ]; then\n'
+        '      printf \'%s\\n\' "zygisk-ptrace64 monitor crashed $_zm_count times in ${_zm_window}s; not respawning"\n'
+        '      break\n'
+        '    fi\n'
+        '    /system/bin/sleep 1 2>/dev/null || sleep 1\n'
+        '  done\n'
+        '}\n'
+        'zn_monitor_supervise &\n'
+    )
+    return text.replace(mon_launch, supervisor, 1)
 
 
 def patch_service(text: str) -> str:
@@ -192,6 +264,41 @@ def is_aarch64_elf(data: bytes, expected_type: int | None = None) -> bool:
         and (expected_type is None or int.from_bytes(data[16:18], "little") == expected_type)
         and int.from_bytes(data[18:20], "little") == 183
     )
+
+
+STALE_PATH = re.compile(rb"/data/adb/(?:modules(?:_update)?/)?rezygisk(?![-\w])")
+
+
+def check_packed(written: dict) -> None:
+    """Fail the build if any packed file still carries the pre-rebrand module path or an
+    unsubstituted pin placeholder (a single definition of the module id: Q-rebrand)."""
+    for name, data in written.items():
+        if name.endswith(".sha256"):
+            continue
+        m = STALE_PATH.search(data)
+        if m:
+            sys.exit(f"{name}: stale pre-rebrand path {m.group(0).decode()!r} (stale build?)")
+        if b"@ZN_KO_SHA256@" in data:
+            sys.exit(f"{name}: unsubstituted .ko pin placeholder")
+
+
+def _git_head(repo: Path) -> str:
+    try:
+        sha_ = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return sha_ + ("+dirty" if dirty else "")
+
+
+def write_manifest(out_path: str, written: dict, lkm_bytes: bytes) -> None:
+    m = re.search(rb"vermagic=([^\x00\n]+)", lkm_bytes)
+    manifest = {
+        "git": {"outer": _git_head(REPO_ROOT), "ReZygisk": _git_head(REPO_ROOT / "ReZygisk")},
+        "kernel_vermagic": m.group(1).decode(errors="replace") if m else None,
+        "files": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(written.items()) if not n.endswith(("/", ".sha256"))},
+    }
+    Path(out_path + ".manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
 def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lkm_path: str, out_path: str) -> None:
@@ -256,7 +363,12 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                 data = rz.read(name)
                 if name in PATCHERS:
                     text = data.decode()
-                    data = (patch_prop(text, version) if name == "module.prop" else PATCHERS[name](text)).encode()
+                    if name == "module.prop":
+                        data = patch_prop(text, version).encode()
+                    elif name == "post-fs-data.sh":
+                        data = patch_post_fs_data(text, hashlib.sha256(lkm_bytes).hexdigest()).encode()
+                    else:
+                        data = PATCHERS[name](text).encode()
                     written[name + ".sha256"] = sha(data)
                     patched.add(name)
                 written[name] = data
@@ -302,6 +414,8 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                 written[name] = data
                 written[name + ".sha256"] = sha(data)
 
+            check_packed(written)
+
             for name, data in written.items():
                 info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
                 info.create_system = 3
@@ -312,6 +426,7 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                     info.external_attr = src.external_attr if src else (0o100644 << 16)
                 info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
                 out.writestr(info, data)
+        write_manifest(out_path, written, lkm_bytes)
         os.replace(tmp_out, out_path)
     except BaseException:
         if os.path.exists(tmp_out):
