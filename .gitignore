@@ -3,12 +3,15 @@
 !/.gitignore
 !/combined/
 !/stealth-lkm/
+!/ReZygisk/
 !/docs/
 !/HYOS_DEBUG_FINDINGS.txt
 !/SOURCE_AUDIT.txt
 !/test/
 __pycache__/
 combined/out/
+ReZygisk/build/
+ReZygisk/zygiskd-rs/target/
 *.ko
 *.o
 *.mod

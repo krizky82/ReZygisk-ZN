@@ -1,0 +1,25 @@
+[package]
+name = "zygiskd-rs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pure-Rust ReZygisk + Zygisk Next arm64 daemon"
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "zygiskd"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+panic = "abort"   # a panic must never unwind across the C boundary
+opt-level = "z"
+lto = "fat"
+strip = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

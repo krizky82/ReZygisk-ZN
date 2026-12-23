@@ -1,0 +1,55 @@
+name: Untrusted CI
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Test zygiskd-rs
+        working-directory: zygiskd-rs
+        run: cargo test --release
+
+      - name: Clippy zygiskd-rs
+        working-directory: zygiskd-rs
+        run: cargo clippy --release -- -D warnings
+
+      - name: Test loader (host C tests)
+        run: make -C loader test BUILD_DIR="$PWD/build"
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: "recursive"
+          fetch-depth: 0
+
+      - name: Setup NDK_PATH
+        run: echo "NDK_PATH=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+
+      - name: Install Rust Android target
+        run: rustup target add aarch64-linux-android
+
+      - name: Build
+        run: |
+          make all -j$(nproc)
+
+      - name: Upload release
+        uses: actions/upload-artifact@v7
+        with:
+          path: "build/out/ReZygisk-v*-release.zip"
+          archive: false
+
+      - name: Upload debug
+        uses: actions/upload-artifact@v7
+        with:
+          path: "build/out/ReZygisk-v*-debug.zip"
+          archive: false

@@ -1,0 +1,65 @@
+# Shared zn_modules.txt grammar cases (RULE-020, agreed subset only).
+#
+# Read by BOTH parsers:
+#   C    loader/tests/zn_target_test.c         (zn_parse_declaration + zn_lib_path_ok, as used by
+#                                               loader/src/ptracer/inject_zn.c parse_zn_line)
+#   Rust zygiskd-rs/src/zn_handlers.rs tests   (open_verified_zn_lib_exact on a temp module dir)
+#
+# NOTE: the Rust side checks accept/reject only (can the last token's file be opened); the value
+# column is compared on the C side only. Tests may call production code only through the functions
+# named above; parse_zn_line's glue is re-implemented in the C test (parse_zn_line is static).
+#
+# Line format (fields separated by " | "):   input | kind | value
+#   input  the zn_modules.txt line. Escapes: \t tab, \n newline, \r carriage return.
+#   kind   name | path | invalid   (the C verdict: parse_declaration succeeded AND the last token
+#          passes zn_lib_path_ok; "invalid" when either fails)
+#   value  the parsed target (basename for name, absolute path for path), or "-" for invalid.
+# Lines starting with '#' are fixture comments. An input that must start with '#' is written with a
+# leading space.
+# The library is the LAST whitespace token of the input.
+#
+# Rust verdict on an agreed line: accepted (open_verified_zn_lib_exact returns Some for the last
+# token) exactly when kind != invalid; every agreed line contains a `companion` token between the
+# first and last token, because only such lines are companion declarations for the daemon.
+#
+# Not pinned (owner marked RULE-020 wrong): anything outside this file's two sections.
+# No credentials appear in this file.
+
+# --- AGREED: both parsers give the same verdict ---
+name=artd companion lib/a.so | name | artd
+path=/system/bin/x companion lib/a.so | path | /system/bin/x
+name=adbd companion lib/libfoo.so\n | name | adbd
+  path=/system/bin/surfaceflinger companion lib/arm64-v8a/libx.so | path | /system/bin/surfaceflinger
+\tname=artd\tcompanion\tlib/a.so | name | artd
+name=artd companion fast lib/a.so | name | artd
+name=artd companion lib/a..b.so | name | artd
+name=artd companion lib/a.so extra | name | artd
+name=artd=x companion lib/a.so | name | artd=x
+name=a.b companion lib/a.so | name | a.b
+path=/ companion lib/a.so | path | /
+ # name=artd companion lib/a.so | invalid | -
+\t | invalid | -
+name=artd | invalid | -
+name=artd companion /x.so | invalid | -
+name=artd companion a/../b.so | invalid | -
+name=artd companion ../b.so | invalid | -
+name=artd companion .. | invalid | -
+path=/system/bin/x companion /abs/lib.so | invalid | -
+name=a/b companion lib/a.so | invalid | -
+name= companion lib/a.so | invalid | -
+pkg=x companion lib/a.so | invalid | -
+path=relative companion lib/a.so | invalid | -
+NAME=artd companion lib/a.so | invalid | -
+artd companion lib/a.so | invalid | -
+
+# DIVERGENT
+# Intentional difference, not a defect (Q16): the C scan accepts any declaration with a trailing
+# token, while the Rust daemon only looks at companion declarations (a `companion` token strictly
+# between the first and the last token, at least 3 tokens), because it only opens libraries for
+# companions. Since Phase 4 the Rust parser validates the first token exactly like C, so the lines
+# where the two used to disagree about the header (name=a/b, empty name, pkg=x, relative path,
+# NAME=, no '=') are above in the agreed section.
+# The 'kind | value' columns are the C verdict, the 4th column is the Rust verdict.
+name=artd lib/a.so | name | artd | rust=reject
+name=artd companion | name | artd | rust=reject
+name=artd lib/a.so companion | name | artd | rust=reject
