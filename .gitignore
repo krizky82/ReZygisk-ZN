@@ -1,6 +1,7 @@
 # Track only our own sources; clones, builds and binaries stay out.
 /*
 !/.gitignore
+!/README.md
 !/combined/
 !/stealth-lkm/
 !/ReZygisk/
