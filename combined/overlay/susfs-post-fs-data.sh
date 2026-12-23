@@ -12,8 +12,8 @@ zn_bootguard_boot_start() {
   if [ -f "$_zd/.boot_attempts" ]; then
     _zn=$(/system/bin/cat "$_zd/.boot_attempts" 2>/dev/null || true)
     case "$_zn" in ''|*[!0-9]*) _zn=0 ;; esac
-    # The previous boot never completed: the run of good boots is broken.
-    if [ "$_zn" -ge 1 ]; then /system/bin/rm -f "$_zd/.good_boots" 2>/dev/null || true; fi
+    # The previous boot never completed (even if .boot_attempts was truncated): break the streak.
+    /system/bin/rm -f "$_zd/.good_boots" 2>/dev/null || true
   fi
   _zn=$((_zn + 1))
   printf '%s\n' "$_zn" > "$_zd/.boot_attempts" 2>/dev/null || true
@@ -92,7 +92,17 @@ if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ] && [ ! -f "$MODDIR/.
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$MODDIR" 2>/dev/null || true
   [ -e /dev/zn_exec ] && $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path /dev/zn_exec 2>/dev/null || true
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
+  # Persist it too: the runtime flag resets on boot, and KSU module bind
+  # mounts (mnt_id >= 2000000000, root path /adb/modules/...) stay visible in
+  # Android 17's zygote_next native isolated process until SUSFS filters them.
+  if $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB config hide_sus_mnts_for_non_su_procs add 2>/dev/null; then
+    /system/bin/touch "$MODDIR/.susfs_hide_mnts_persisted" 2>/dev/null || true
+  fi
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB enable_avc_log_spoofing 1 2>/dev/null || true
+elif [ -n "$SUSFS_BIN" ] && [ -f "$MODDIR/.susfs_hide_mnts_persisted" ]; then
+  if $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB config hide_sus_mnts_for_non_su_procs remove 2>/dev/null; then
+    /system/bin/rm -f "$MODDIR/.susfs_hide_mnts_persisted" 2>/dev/null || true
+  fi
 fi
 if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ] && [ ! -f "$MODDIR/ksu_features_disabled" ]; then
   $ZN_TMO /data/adb/ksu/bin/ksud feature set selinux_hide 1 2>/dev/null || true

@@ -5,7 +5,14 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 OV="$HERE/../overlay"
-T=${TMPDIR:-/tmp}/zn-bootguard-test.$$
+if [ -n "${TMPDIR:-}" ]; then
+  TBASE="$TMPDIR"
+elif [ -d /tmp ]; then
+  TBASE=/tmp
+else
+  TBASE=/data/data/com.termux/files/usr/tmp
+fi
+T="$TBASE/zn-bootguard-test.$$"
 mkdir -p "$T" || exit 2
 trap 'rm -rf "$T"' EXIT
 

@@ -18,7 +18,7 @@ zn_bootguard_boot_ok() {
   fi
   _zg=$((_zg + 1))
   if [ "$_zg" -ge 3 ]; then
-    while read -r _zf; do
+    while IFS= read -r _zf || [ -n "$_zf" ]; do
       case "$_zf" in skip_hyos|stealth_disabled) /system/bin/rm -f "$_zd/$_zf" 2>/dev/null || true ;; esac
     done < "$_zd/.auto_safe_mode"
     /system/bin/rm -f "$_zd/.auto_safe_mode" "$_zd/.good_boots" 2>/dev/null || true

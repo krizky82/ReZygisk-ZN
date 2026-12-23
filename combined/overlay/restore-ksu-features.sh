@@ -8,3 +8,11 @@ if [ -f "$KSU_FEATURE_BAK" ] && [ -x /data/adb/ksu/bin/ksud ]; then
     /system/bin/rm -f "$KSU_FEATURE_BAK" 2>/dev/null || true
   fi
 fi
+if [ -f "$RESTORE_MODDIR/.susfs_hide_mnts_persisted" ]; then
+  if [ -x /data/adb/ksu/bin/ksud ]; then
+    ${ZN_TMO:-} /data/adb/ksu/bin/ksud susfs config hide_sus_mnts_for_non_su_procs remove 2>/dev/null || true
+  elif [ -x /data/adb/ksu/bin/ksu_susfs ]; then
+    ${ZN_TMO:-} /data/adb/ksu/bin/ksu_susfs config hide_sus_mnts_for_non_su_procs remove 2>/dev/null || true
+  fi
+  /system/bin/rm -f "$RESTORE_MODDIR/.susfs_hide_mnts_persisted" 2>/dev/null || true
+fi

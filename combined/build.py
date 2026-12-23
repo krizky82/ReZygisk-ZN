@@ -43,6 +43,9 @@ def build_version(blobs: dict) -> tuple:
                  + ", ".join(f"{n}={v}" for n, v in sorted(found.items())))
     if not found:
         return None
+    missing = sorted(set(blobs) - set(found))
+    if missing:
+        sys.exit("native libs missing build version stamp: " + ", ".join(missing))
     m = VERSION_RE.search(next(iter(found.values())).encode())
     return m.group(1).decode(), m.group(2).decode(), m.group(0).decode()
 
@@ -187,13 +190,13 @@ def patch_post_fs_data(text: str, ko_sha256: str | None = None) -> str:
         '  ./bin/zygisk-ptrace32 monitor &\n'
         'fi\n'
     )
-    if mon_launch not in text:
-        return text
+    assert mon_launch in text, "post-fs-data.sh: monitor launch block not found"
     supervisor = (
         '# INFO: Bounded monitor respawn supervisor: restart a crashed monitor\n'
         '#       (non-zero exit) at most 3 times in 60 s; exit code 0 (ctl exit)\n'
         '#       or a disabled module stops the loop.\n'
         'zn_monitor_supervise() {\n'
+        '  set +e\n'
         '  _zm_bin="$MODDIR/bin/zygisk-ptrace64"\n'
         '  _zm_max=3\n'
         '  _zm_window=60\n'
@@ -213,13 +216,13 @@ def patch_post_fs_data(text: str, ko_sha256: str | None = None) -> str:
         '    fi\n'
         '    _zm_count=$((_zm_count + 1))\n'
         '    if [ "$_zm_count" -gt "$_zm_max" ]; then\n'
-        '      printf \'%s\\n\' "zygisk-ptrace64 monitor crashed $_zm_count times in ${_zm_window}s; not respawning"\n'
+        '      /system/bin/log -p e -t zygisk-sh "zygisk-ptrace64 monitor crashed $_zm_count times in ${_zm_window}s; not respawning" 2>/dev/null || true\n'
         '      break\n'
         '    fi\n'
         '    /system/bin/sleep 1 2>/dev/null || sleep 1\n'
         '  done\n'
         '}\n'
-        'zn_monitor_supervise &\n'
+        'zn_monitor_supervise </dev/null >/dev/null 2>&1 &\n'
     )
     return text.replace(mon_launch, supervisor, 1)
 
@@ -345,11 +348,15 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
         version_blobs["libzygisk.so"] = zb
     version = build_version(version_blobs)
     if version:
-        head = _git_head(REPO_ROOT / "ReZygisk")[:7]
+        raw_head = _git_head(REPO_ROOT / "ReZygisk")
+        head = raw_head.split("+", 1)[0][:7]
         stamp_hash = version[1] if isinstance(version[1], str) else str(version[1])
         if head != "unknown" and not head.startswith(stamp_hash[:7]) and not stamp_hash.startswith(head):
-            print(f"WARNING: binaries are stamped {stamp_hash} but ReZygisk HEAD is {head}: "
+            print(f"WARNING: binaries are stamped {stamp_hash} but ReZygisk HEAD is {raw_head}: "
                   "they were not built from the current commit (stale BUILD_DIR?)", file=sys.stderr)
+        elif raw_head.endswith("+dirty"):
+            print(f"WARNING: ReZygisk working tree has uncommitted changes ({raw_head}); "
+                  "ensure binaries were rebuilt after editing", file=sys.stderr)
 
     tmp_out = f"{out_path}.tmp"
     try:
@@ -432,8 +439,8 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                     info.external_attr = src.external_attr if src else (0o100644 << 16)
                 info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
                 out.writestr(info, data)
-        write_manifest(out_path, written, lkm_bytes)
         os.replace(tmp_out, out_path)
+        write_manifest(out_path, written, lkm_bytes)
     except BaseException:
         if os.path.exists(tmp_out):
             os.unlink(tmp_out)

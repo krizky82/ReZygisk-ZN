@@ -643,7 +643,9 @@ async function runAction(action) {
       case "hyos-toggle":
         if (!data) { toast("Status unavailable"); render(); break; }
         reportResult(
-          await exec(data.skip_hyos === 1 ? `/system/bin/rm -f ${MOD}/skip_hyos ${MOD}/.auto_safe_mode` : `/system/bin/touch ${MOD}/skip_hyos`),
+          await exec(data.skip_hyos === 1
+            ? `/system/bin/rm -f ${MOD}/skip_hyos && ([ ! -f ${MOD}/.auto_safe_mode ] || { /system/bin/grep -vx 'skip_hyos' ${MOD}/.auto_safe_mode > ${MOD}/.auto_safe_mode.tmp 2>/dev/null || true; if [ -s ${MOD}/.auto_safe_mode.tmp ]; then /system/bin/mv ${MOD}/.auto_safe_mode.tmp ${MOD}/.auto_safe_mode; else /system/bin/rm -f ${MOD}/.auto_safe_mode ${MOD}/.auto_safe_mode.tmp; fi; })`
+            : `/system/bin/touch ${MOD}/skip_hyos`),
           data.skip_hyos === 1 ? "HyperOS hooks restored (reboot to apply)" : "HyperOS hooks skipped (reboot to apply)",
           "Failed to change the HyperOS hook flag");
         await loadData();
@@ -673,7 +675,7 @@ async function runAction(action) {
           if (r.errno === 0) toast("Stealth module disabled (persistent)");
           else toast("Disabled for next boot (module still in use)");
         } else {
-          const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err ${MOD}/.auto_safe_mode && (${MOD}/bin/zygisk-ptrace64 ctl acquire-kexec >/dev/null 2>&1 || true)`);
+          const r = await exec(`(/system/bin/grep -q '^zn_spoof ' /proc/modules || /data/adb/ksu/bin/ksud insmod ${MOD}/zn_spoof.ko) && /system/bin/rm -f ${MOD}/stealth_disabled ${MOD}/.lkm_err && ([ ! -f ${MOD}/.auto_safe_mode ] || { /system/bin/grep -vx 'stealth_disabled' ${MOD}/.auto_safe_mode > ${MOD}/.auto_safe_mode.tmp 2>/dev/null || true; if [ -s ${MOD}/.auto_safe_mode.tmp ]; then /system/bin/mv ${MOD}/.auto_safe_mode.tmp ${MOD}/.auto_safe_mode; else /system/bin/rm -f ${MOD}/.auto_safe_mode ${MOD}/.auto_safe_mode.tmp; fi; }) && (${MOD}/bin/zygisk-ptrace64 ctl acquire-kexec >/dev/null 2>&1 || true)`);
           if (r.errno !== 0 && r.stderr) {
             const err = String(r.stderr).trim().split("\n")[0];
             toast(`Failed to enable stealth module: ${err}`);

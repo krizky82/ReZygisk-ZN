@@ -60,9 +60,9 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.entries = {
             "module.prop": prop.encode(),
             "module.prop.sha256": sha(prop.encode()),
-            # The real upstream installer, so every anchor build.py patches is exercised.
+            # The real upstream installer and post-fs-data.sh, so every anchor build.py patches is exercised.
             "customize.sh": (REPO_ROOT / "ReZygisk/module/src/customize.sh").read_bytes(),
-            "post-fs-data.sh": b'MODDIR=${0%/*}\nexport TMP_PATH=/data/adb/rezygisk\n  chcon u:object_r:system_file:s0 $1\nexit 0\n',
+            "post-fs-data.sh": (REPO_ROOT / "ReZygisk/module/src/post-fs-data.sh").read_bytes(),
             "service.sh": b'MODDIR=${0%/*}\nexit 0\n',
             "uninstall.sh": b"set -e\nexport TMP_PATH=/data/adb/rezygisk\nrm -rf \"$TMP_PATH\"\nexit 0\n",
             "rezygisk.sh": b"set -e\nMODDIR=/data/adb/modules/rezygisk\ncp \"$MODDIR/module.prop.bak\" \"$MODDIR/module.prop\"\n",
@@ -79,13 +79,13 @@ class BuildNativeOnlyTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_build(self, with_zygisk_so=True):
+    def run_build(self, with_zygisk_so=True, stamp=b""):
         import os
         env = dict(os.environ)
         env.pop("ZYGISK_SO_ARM64", None)
         if with_zygisk_so:
             zso = self.root / "libzygisk.so"
-            zso.write_bytes(fake_elf() + b"/data/adb/rezygisk-zn")
+            zso.write_bytes(fake_elf() + b"/data/adb/rezygisk-zn" + stamp)
             env["ZYGISK_SO_ARM64"] = str(zso)
         return subprocess.run(
             [sys.executable, "-I", str(BUILD), str(self.rz), str(self.loader), str(self.ptracer), str(self.daemon), str(self.lkm), str(self.out)],
@@ -672,9 +672,10 @@ class Rule008VersionStampTest(unittest.TestCase):
         t = BuildNativeOnlyTest("test_native_only_zip")
         t.setUp()
         try:
+            stamp = b"v1.0.0-512-ab12cd3-release"
             for f, base in ((t.loader, t.loader_bytes), (t.ptracer, t.ptracer_bytes), (t.daemon, t.daemon_bytes)):
-                f.write_bytes(base + b"v1.0.0-512-ab12cd3-release")
-            result = t.run_build()
+                f.write_bytes(base + stamp)
+            result = t.run_build(stamp=stamp)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             with zipfile.ZipFile(t.out) as z:
                 prop = z.read("module.prop").decode()

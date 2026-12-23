@@ -542,3 +542,52 @@
   pid 2006 respawned pid 17230, kexec /dev/zn_exec re-acquired, 0 stuck T, state 0.
   ZIP ReZygisk-ZN-monitor-respawn.zip sha256 79745977c704495870e4a4e58aee39ea7e1c7b0a35f03cffc6207376f2a647ed.
   Not committed.
+
+- 2026-12-23 — DuckDetector "A root-managed mount remained visible from the Android 17
+  zygote_next native isolated process" root cause: /proc/2496/mountinfo (u:r:zygote_next:s0,
+  mnt:[4026532909]) contained two KSU module bind mounts with /adb/modules/... as mount root
+  and high mount IDs 2000000000 (hyperos_google_suite -> /odm/etc/permissions/...) and
+  2000000004 (zygisk_covector -> /apex/com.android.art/bin/dex2oat64). DuckDetector APK
+  explicitly checks for "/adb/modules" in mount roots ("Mount root subset"/"statx mount root").
+  Kernel fs/proc_namespace.c:susfs_show_mountinfo() skips r->mnt_id >= DEFAULT_KSU_MNT_ID
+  (2000000000) when hide_sus_mnts_for_non_su_procs is enabled and reader is not a KSU domain;
+  u:r:zygote_next:s0 is not a KSU domain (KernelSU/kernel/selinux/selinux.c:is_ksu_domain).
+  Persisted SUSFS config was false (runtime-only enable in post-fs-data.sh did not persist).
+  Fix: combined/overlay/susfs-post-fs-data.sh now also runs
+  `config hide_sus_mnts_for_non_su_procs add` to persist the flag. 40 wiring tests OK;
+  daemon rebuilt to 610-f5be46e (P-08 caught stale 608).
+  Post-reboot verified: persist=true, boot OK, kexec, 2 injections, state 0, LKM loaded,
+  0 stuck, all 3 companions running. ZIP ReZygisk-ZN-susfs-mounts.zip sha256
+  cf86750a31ce5fb4f3c66b7e00edf66ab07c57e7a8f4277ae6f4607d0e253eae.
+  Owner to rerun DuckDetector to confirm the signal clears.
+- 2026-12-23 — DuckDetector report /sdcard/Download/duck_detector_report_25098PN5AC_20261223_001314.txt
+  CONFIRMS the zygote_next root-managed-mount fix: "Zygote next mount view: Clean"
+  and "No suspicious mount, overlay, namespace, or root-managed filesystem artifact
+  was visible from the current app context." Overall: Danger 0, Warning 1 (only
+  TEE: RKP vb_state="orange" = unlocked bootloader), Ready 22.
+  The generic integrity summary still reads "Inconsistent runtime or verdict state
+  observed" with "ART Observations: 22 flagged" / "ART methods: Review (partial
+  coverage) (JNI target mismatch)" — inherent to Zygisk's ArtMethod hooks in
+  DuckDetector's own process; Stack mismatch 0, Native floor 0.
+
+- 2026-12-23 — RegisterNatives interception A/B FAILED (reverted):
+  Implemented early inline hook on AndroidRuntime::startReg to patch the
+  JNIEnv::RegisterNatives vtable slot and swap in our hook fnPtr at Zygote's
+  native registration. Result: zygote64 crash loop (state 2 "Zygote crashed",
+  3 injections, no companions). Tombstone_16: SIGSEGV SEGV_ACCERR in
+  __cfi_slowpath+28 (libdl.so) called from
+  register_com_qualcomm_qti_Performance -> our vtable function pointer is not a
+  valid CFI target for CFI-instrumented callers of RegisterNatives; __cfi_slowpath
+  dereferences the pointer as a CFI check struct and faults. This is a hard
+  incompatibility with Android's CFI on indirect JNI calls, so the global vtable
+  patch approach is not viable. Reverted all interception edits; rebuilt and
+  reinstalled verified reflection-hook libzygisk.so (82576 B). Post-reboot:
+  state 0, 2 injections, 0 timeouts, all 3 companions, 0 stuck, SUSFS hide=true.
+
+- 2026-12-23 — Owner reports new DuckDetector scan (on-screen, not yet exported):
+  "Inconsistent runtime or verdict state observed"; ART flagged 2 (down from 22),
+  Stack mismatch 0, Native floor 0; Flagged detectors narrowed to just
+  network_risk and play_integrity_fix (down from 21 categories). All Zygisk
+  modules still enabled; state 0, kexec, 2 injections. Mount/native/ART stealth
+  is now essentially clean; remaining flags point at the playintegrityfix module
+  itself and a network signal.
