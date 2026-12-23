@@ -543,8 +543,10 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("jni_desc_from_class_name", hk)
         self.assertEqual(jh.count("hook_zygote_jni_methods"), 3)
         self.assertEqual(gen.count("hook_zygote_jni_methods"), 3)
-        # Probing fallback must remain for ROMs where reflection fails.
-        self.assertEqual(jh.count("hook_jni_methods(env, clz"), 3)
+        # Probing fallback must remain for ROMs where reflection fails (with ART page stashing).
+        self.assertEqual(jh.count("hook_jni_methods_impl(env, clz"), 3)
+        self.assertIn("hook_jni_methods_impl(env, clz, methods, numMethods, false)", hk)
+        self.assertIn("art_stash_failed", hk)
 
 
 
