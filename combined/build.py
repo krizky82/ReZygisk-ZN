@@ -106,6 +106,14 @@ def patch_customize(text: str) -> str:
     b = text.index('  if [ "$SUPPORTS_64BIT" = true ]; then\n    ui_print "- Extracting arm64 libraries"', a)
     text = text[:a] + 'if [ "$ARCH" = "arm64" ]; then\n' + text[b:]
 
+    svc_extract = "extract \"$ZIPFILE\" 'service.sh'      \"$MODPATH\"\n"
+    assert svc_extract in text, "customize.sh: service.sh extraction line not found"
+    text = text.replace(
+        svc_extract,
+        svc_extract + "extract \"$ZIPFILE\" 'action.sh'       \"$MODPATH\"\nchmod 0755 \"$MODPATH/action.sh\"\n",
+        1,
+    )
+
     # upstream puts 64-bit libs in lib64/ and only extracts known files.
     lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"
     assert lib_line in text, "customize.sh: arm64 libzygisk extraction not found"
@@ -417,6 +425,10 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
             written[lkm_name] = lkm_bytes
             written[lkm_name + ".sha256"] = sha(lkm_bytes)
 
+            action_bytes = (OVERLAY / "action.sh").read_bytes()
+            written["action.sh"] = action_bytes
+            written["action.sh.sha256"] = sha(action_bytes)
+
             written["webroot/"] = b""
             for source in sorted(WEBROOT.rglob("*")):
                 if source.is_dir() or source.name.endswith(".sha256"):
@@ -436,7 +448,12 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
                     info.external_attr = (0o40775 << 16) | 0x10
                 else:
                     src = entries.get(name)
-                    info.external_attr = src.external_attr if src else (0o100644 << 16)
+                    if src:
+                        info.external_attr = src.external_attr
+                    elif name == "action.sh":
+                        info.external_attr = (0o100755 << 16)
+                    else:
+                        info.external_attr = (0o100644 << 16)
                 info.compress_type = zipfile.ZIP_STORED if name.endswith((".zip", "/")) else zipfile.ZIP_DEFLATED
                 out.writestr(info, data)
         os.replace(tmp_out, out_path)

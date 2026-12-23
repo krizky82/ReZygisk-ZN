@@ -732,6 +732,22 @@ class PackedScriptSyntaxTest(unittest.TestCase):
     def test_packed_service_parses(self):
         self._sh_n(self._packed("service.sh", "patch_service"))
 
+    def test_packed_action_parses(self):
+        action_text = (REPO_ROOT / "combined/overlay/action.sh").read_text()
+        self._sh_n(action_text)
+        self.assertIn("zn_diag.sh", action_text)
+        self.assertIn("zn_status.sh", action_text)
+        customize = self._packed("customize.sh", "patch_customize")
+        self.assertRegex(customize, r'extract "\$ZIPFILE" \'action\.sh\'\s+"\$MODPATH"')
+        self.assertIn('chmod 0755 "$MODPATH/action.sh"', customize)
+
+    def test_fdsan_guard_present(self):
+        hook_c = (REPO_ROOT / "ReZygisk/loader/src/injector/hook.c").read_text()
+        self.assertIn("android_fdsan_get_error_level", hook_c)
+        self.assertIn("android_fdsan_set_error_level", hook_c)
+        self.assertGreaterEqual(hook_c.count("fdsan_suppress("), 2)
+        self.assertGreaterEqual(hook_c.count("fdsan_restore("), 2)
+
     def test_monitor_respawn_supervisor(self):
         pfsd = self._packed("post-fs-data.sh", "patch_post_fs_data")
         self._sh_n(pfsd)
