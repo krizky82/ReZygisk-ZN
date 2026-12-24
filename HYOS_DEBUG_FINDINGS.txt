@@ -591,3 +591,19 @@
   modules still enabled; state 0, kexec, 2 injections. Mount/native/ART stealth
   is now essentially clean; remaining flags point at the playintegrityfix module
   itself and a network signal.
+
+- 2026-12-23 — Verdict oscillation 2 <-> 22 ART flagged traced to DuckDetector's
+  own ART-method baseline audit, not a module regression:
+  * On-device state unchanged and clean across both verdicts: kexec, state 0,
+    2 injections, 0 timeouts, SUSFS hide=true, zygote_next mount view Clean in
+    last exported report, Stack mismatch 0, Native floor 0.
+  * DuckDetector APK updated to nightly 2026.12.23-754c57b72570 (previous
+    exported report was 2026.12.22-d6b67164, "ART methods: Review (partial
+    coverage) (JNI target mismatch)" — an inconclusive baseline comparison of
+    its own app's ArtMethod entries, not proof of injection).
+  * "ART flagged: 22" vs "2" is the count of DuckDetector's own methods whose
+    ArtMethod entry points differ from its cached baseline; this varies with
+    USAP/zygote fork reuse, ART JIT state and which Zygisk modules hooked its
+    process at launch. The generic "Inconsistent runtime or verdict state"
+    summary is emitted whenever that count is non-zero, so it flips between
+    narrow (2 flags: network_risk, play_integrity_fix) and broad (21 flags).

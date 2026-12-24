@@ -52,6 +52,7 @@ struct collect_ctx {
 
 static bool collect_cb(const char *id, const char *module_dir, const struct zn_rule *rule, void *vctx) {
   struct collect_ctx *c = vctx;
+  if (c->count >= c->max) return false;
   if (!zn_target_matches(rule->by_name, rule->value, c->program)) return true;
 
   /* The library must be readable inside the module directory (no escaping links). */
@@ -104,6 +105,7 @@ static bool cache_cb(const char *id, const char *module_dir, const struct zn_rul
   (void)id;
   (void)module_dir;
   (void)ctx;
+  if (g_target_cache_count >= ZN_MAX_CACHED_TARGETS) return false;
 
   struct zn_cached_target *t = &g_target_cache[g_target_cache_count++];
   t->by_name = rule->by_name;

@@ -322,6 +322,10 @@ DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo10ReopenFile, void *_this, void *fai
   const void *file_path_std_string = (const void *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, file_path_storage));
   const char *file_path = read_std_string(file_path_std_string);
   const int open_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, open_flags));
+  const int fd_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd_flags));
+
+  if ((fd_flags & ~FD_CLOEXEC) != 0)
+    goto bypass_fd_check;
 
   if (!file_path || file_path[0] != '/')
     goto bypass_fd_check;
@@ -452,31 +456,38 @@ static bool stash_art_page(uintptr_t addr) {
   jni_hook_list = tmp_jni_hook_list;
 
   /* INFO: Reserve in the highest free address below the stack (past stack_guard_gap)
-             so moving the backup VMA back never leaves a VMA gap. */
+             so moving the backup VMA back never leaves a VMA gap. Bound probe count and
+             fall back to kernel-chosen mmap if RLIMIT_STACK is unlimited or fragmented. */
   void *backup = MAP_FAILED;
   struct rlimit stack_limit;
+  uintptr_t stack_sz = 8u * 1024u * 1024u;
   if (getrlimit(RLIMIT_STACK, &stack_limit) == 0 && stack_limit.rlim_cur != RLIM_INFINITY) {
-    uintptr_t sp_page = (uintptr_t)&stack_limit & ~(pagesize - 1);
-    uintptr_t offset = (uintptr_t)stack_limit.rlim_cur + pagesize * 257;
+    stack_sz = (uintptr_t)stack_limit.rlim_cur;
+  }
+  uintptr_t sp_page = (uintptr_t)&stack_limit & ~(pagesize - 1);
+  uintptr_t offset = stack_sz + pagesize * 257;
 
-    uintptr_t hint = sp_page > offset ? sp_page - offset : 0;
-    uintptr_t lowest = 0;
-    while (hint > lowest) {
-      void *base = mmap((void *)hint, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (base == MAP_FAILED) break;
+  uintptr_t hint = sp_page > offset ? sp_page - offset : 0;
+  uintptr_t lowest = 0;
+  for (unsigned int probes = 0; probes < 256 && hint > lowest; probes++) {
+    void *base = mmap((void *)hint, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) break;
 
-      if ((uintptr_t)base == hint) {
-        backup = base;
+    if ((uintptr_t)base == hint) {
+      backup = base;
 
-        break;
-      }
-
-      if (!lowest) lowest = (uintptr_t)base;
-      munmap(base, pagesize);
-
-      if (hint < pagesize) break;
-      hint -= pagesize;
+      break;
     }
+
+    if (!lowest) lowest = (uintptr_t)base;
+    munmap(base, pagesize);
+
+    if (hint < pagesize) break;
+    hint -= pagesize;
+  }
+
+  if (backup == MAP_FAILED) {
+    backup = mmap(NULL, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   }
 
   if (backup == MAP_FAILED) {
