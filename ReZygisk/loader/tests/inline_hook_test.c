@@ -199,6 +199,45 @@ static void test_hook_live(void) {
   b[1] = 0xD503201Fu; b[2] = 0xD503201Fu; b[3] = 0xD503201Fu; b[4] = 0xD503201Fu; b[5] = RET_INSN;
   sync_code(b);
   CHECK(!ih_hook(b, (void *)repl_plus_100, (void **)&g_orig));
+
+  /* 4-instruction function when every 1 MiB probe point is occupied:
+     alloc_near_page must fall back to /proc/self/maps gap scan so the 2-word short patch works. */
+  uint32_t *s4 = new_code();
+  if (!s4) { failures++; return; }
+  s4[0] = MOVW(0, 11);
+  s4[1] = 0xD503201Fu;
+  s4[2] = 0xD503201Fu;
+  s4[3] = RET_INSN;
+  s4[4] = 0xDEADBEEFu;
+  sync_code(s4);
+
+  size_t ps = page_sz();
+  uintptr_t s4_base = (uintptr_t)s4 & ~(uintptr_t)(ps - 1);
+  void *blockers[240];
+  size_t nblock = 0;
+  for (uintptr_t i = 1; i <= 120; i++) {
+    uintptr_t off = i * 1024ULL * 1024ULL;
+    uintptr_t cands[2] = { s4_base + off, s4_base > off ? s4_base - off : 0 };
+    for (int k = 0; k < 2; k++) {
+      if (cands[k] < 0x10000ULL) continue;
+      void *blk = mmap((void *)cands[k], ps, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (blk == (void *)cands[k]) {
+        blockers[nblock++] = blk;
+      } else if (blk != MAP_FAILED) {
+        munmap(blk, ps);
+      }
+    }
+  }
+
+  g_orig = NULL;
+  CHECK(ih_hook(s4, (void *)repl_plus_100, (void **)&g_orig));
+  CHECK(s4[4] == 0xDEADBEEFu);
+  CHECK(((fn_v)s4)() == 111);
+  CHECK(ih_unhook(s4));
+  CHECK(((fn_v)s4)() == 11);
+
+  for (size_t i = 0; i < nblock; i++) munmap(blockers[i], ps);
 }
 
 int main(void) {

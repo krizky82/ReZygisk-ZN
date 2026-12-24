@@ -55,6 +55,65 @@ static size_t page_sz(void) {
   return s > 0 ? (size_t)s : 4096;
 }
 
+static uint8_t *alloc_near_page_from_maps(uintptr_t base, size_t ps, size_t tramp_sz) {
+  const uintptr_t max_dist = 126ULL * 1024ULL * 1024ULL;
+  uintptr_t lo_lim = base > max_dist + 0x10000ULL ? (base - max_dist) : 0x10000ULL;
+  lo_lim = (lo_lim + ps - 1) & ~(uintptr_t)(ps - 1);
+  uintptr_t hi_lim = (UINTPTR_MAX - base > max_dist) ? (base + max_dist) : (UINTPTR_MAX & ~(uintptr_t)(ps - 1));
+  if (lo_lim >= hi_lim) return NULL;
+
+  FILE *f = fopen("/proc/self/maps", "re");
+  if (!f) return NULL;
+
+  char line[512];
+  uintptr_t prev_end = lo_lim;
+  uint8_t *res = NULL;
+
+  while (fgets(line, sizeof(line), f)) {
+    uintptr_t s = 0, e = 0;
+    if (sscanf(line, "%lx-%lx ", &s, &e) != 2) continue;
+    if (e <= lo_lim) continue;
+
+    uintptr_t gap_hi = s < hi_lim ? s : hi_lim;
+    uintptr_t gap_lo = (prev_end + ps - 1) & ~(uintptr_t)(ps - 1);
+    for (int tries = 0; tries < 4 && gap_lo < gap_hi && (gap_hi - gap_lo) >= tramp_sz; tries++, gap_lo += ps) {
+      void *p = mmap((void *)gap_lo, tramp_sz, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (p != MAP_FAILED && p != (void *)gap_lo) {
+        munmap(p, tramp_sz);
+        p = MAP_FAILED;
+      }
+      if (p != MAP_FAILED) {
+        res = (uint8_t *)p;
+        goto done;
+      }
+    }
+
+    if (s >= hi_lim) {
+      prev_end = hi_lim;
+      break;
+    }
+    if (e > prev_end) prev_end = e;
+  }
+
+  if (!res) {
+    uintptr_t gap_lo = (prev_end + ps - 1) & ~(uintptr_t)(ps - 1);
+    if (gap_lo < hi_lim && (hi_lim - gap_lo) >= tramp_sz) {
+      void *p = mmap((void *)gap_lo, tramp_sz, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (p != MAP_FAILED && p != (void *)gap_lo) {
+        munmap(p, tramp_sz);
+        p = MAP_FAILED;
+      }
+      if (p != MAP_FAILED) res = (uint8_t *)p;
+    }
+  }
+
+done:
+  fclose(f);
+  return res;
+}
+
 static uint8_t *alloc_near_page(uintptr_t target, size_t tramp_sz) {
   size_t ps = page_sz();
   /* INFO: MAP_FIXED_NOREPLACE requires a page-aligned hint. Align by page size,
@@ -80,6 +139,13 @@ static uint8_t *alloc_near_page(uintptr_t target, size_t tramp_sz) {
       if (p != MAP_FAILED) return (uint8_t *)p;
     }
   }
+
+  /* INFO: Densely packed VA spaces (e.g. Dart/Scudo arenas) can occupy every
+             1 MiB probe point while still leaving free sub-MiB gaps inside the
+             ±128 MiB branch window. Scan /proc/self/maps before falling back
+             to an unconstrained far mapping. */
+  uint8_t *near = alloc_near_page_from_maps(base, ps, tramp_sz);
+  if (near) return near;
 
   void *p = mmap(NULL, tramp_sz, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
