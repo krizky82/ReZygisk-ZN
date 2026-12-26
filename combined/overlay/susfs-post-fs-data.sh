@@ -25,6 +25,7 @@ zn_bootguard_boot_start() {
       fi
     done
   fi
+  /system/bin/sync 2>/dev/null || true
 }
 # <<< zn_bootguard_boot_start
 # >>> zn_lkm_pin_ok
@@ -51,12 +52,18 @@ ZN_TMO=""
 
 # --- kernel stealth module --------------------------------------------------
 /system/bin/rm -f "$MODDIR/.lkm_err" 2>/dev/null || true
-if [ -f "$MODDIR/zn_spoof.ko" ] && [ -x /data/adb/ksu/bin/ksud ]; then
+if [ -f "$MODDIR/zn_spoof.ko" ] && { [ -x /data/adb/ksu/bin/ksud ] || [ -x /system/bin/insmod ]; }; then
   if [ ! -f "$MODDIR/stealth_disabled" ]; then
     if zn_lkm_pin_ok "$MODDIR/zn_spoof.ko" "@ZN_KO_SHA256@"; then
-      LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
-        printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
-      }
+      if [ -x /data/adb/ksu/bin/ksud ]; then
+        LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
+          printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
+        }
+      else
+        LKM_OUT=$($ZN_TMO /system/bin/insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
+          printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
+        }
+      fi
     else
       printf '%s\n' "zn_spoof.ko does not match the SHA-256 pinned at build time; not loaded (reinstall the module zip)" > "$MODDIR/.lkm_err" 2>/dev/null || true
     fi
@@ -90,7 +97,10 @@ if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ] && [ ! -f "$MODDIR/.
     fi
   done
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$MODDIR" 2>/dev/null || true
-  [ -e /dev/zn_exec ] && $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path /dev/zn_exec 2>/dev/null || true
+  $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path /data/adb/rezygisk-zn 2>/dev/null || true
+  for _sp in /dev/zn_exec /sys/class/misc/zn_exec /sys/devices/virtual/misc/zn_exec /sys/module/zn_spoof; do
+    [ -e "$_sp" ] && $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB add_sus_path "$_sp" 2>/dev/null || true
+  done
   $ZN_TMO "$SUSFS_BIN" $SUSFS_SUB hide_sus_mnts_for_non_su_procs 1 2>/dev/null || true
   # Persist it too: the runtime flag resets on boot, and KSU module bind
   # mounts (mnt_id >= 2000000000, root path /adb/modules/...) stay visible in
@@ -106,7 +116,6 @@ elif [ -n "$SUSFS_BIN" ] && [ -f "$MODDIR/.susfs_hide_mnts_persisted" ]; then
 fi
 if [ -x /data/adb/ksu/bin/ksud ] && [ ! -f "$MODDIR/stealth_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ] && [ ! -f "$MODDIR/ksu_features_disabled" ]; then
   $ZN_TMO /data/adb/ksu/bin/ksud feature set selinux_hide 1 2>/dev/null || true
-  $ZN_TMO /data/adb/ksu/bin/ksud feature set kernel_umount 1 2>/dev/null || true
   $ZN_TMO /data/adb/ksu/bin/ksud feature set sulog 0 2>/dev/null || true
   $ZN_TMO /data/adb/ksu/bin/ksud feature set adb_root 0 2>/dev/null || true
 fi

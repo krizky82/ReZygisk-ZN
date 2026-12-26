@@ -40,9 +40,9 @@ else
 			AR = $(LLVM_BIN)/llvm-ar
 		endif
 		STRIP ?= $(LLVM_BIN)/llvm-strip
-		# AOSP/upstream clang enables PAC by default; the injected loader runs in
-		# zygote where paciasp faults on devices without pointer authentication.
-		CUSTOM_CLANG_CFLAGS ?= -mbranch-protection=none
+		# Hint-space PAC/BTI: architectural NOPs on ARMv8.0-8.2, valid BTI landing
+		# pads on newer CPUs enforcing Branch Target Identification.
+		CUSTOM_CLANG_CFLAGS ?= -mbranch-protection=standard
 	else
 		ifeq ($(origin CC), default)
 			CC = clang

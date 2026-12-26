@@ -19,14 +19,20 @@
 #include "misc.h"
 
 int parse_int(const char *str) {
+  if (!str || !*str) return -1;
+
   int val = 0;
 
-  char *c = (char *)str;
+  const char *c = str;
   while (*c) {
     if (*c > '9' || *c < '0')
       return -1;
 
-    val = val * 10 + *c - '0';
+    int d = *c - '0';
+    if (val > (INT_MAX - d) / 10)
+      return -1;
+
+    val = val * 10 + d;
     c++;
   }
 

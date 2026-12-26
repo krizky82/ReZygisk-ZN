@@ -242,6 +242,7 @@ pub fn spawn_companion_common(
     let self_exe = std::fs::read_link("/proc/self/exe")
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
+        .filter(|s| !s.ends_with(" (deleted)") && std::path::Path::new(s).exists())
         .unwrap_or_else(|| ZYGISKD_PATH.to_owned());
     let Ok(c_path) = CString::new(self_exe) else { return -1 };
     let Ok(c_proc) = CString::new(proc_name) else { return -1 };

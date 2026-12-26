@@ -64,11 +64,23 @@ fn prune_statuses(list: &mut Vec<ZnModStatus>, present: impl Fn(&str) -> bool) {
     list.retain(|e| present(&e.id));
 }
 
+fn write_private(path: &Path, data: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(data.as_bytes())
+}
+
 fn write_zn_statuses_locked(snapshot: &[(String, bool, String)]) {
     let json = format_zn_statuses(snapshot);
     let path = Path::new(ZN_STATUS_PATH);
     let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, json).is_ok() {
+    if write_private(&tmp, &json).is_ok() {
         let _ = fs::rename(&tmp, path);
     }
 }
@@ -179,7 +191,7 @@ pub fn format_json(s: Snapshot) -> String {
 
 pub fn write_to(path: &Path, s: Snapshot) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, format_json(s))?;
+    write_private(&tmp, &format_json(s))?;
     fs::rename(&tmp, path)
 }
 

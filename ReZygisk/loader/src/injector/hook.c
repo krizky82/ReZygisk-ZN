@@ -42,10 +42,14 @@ enum {
   FLAG_MAX
 };
 
-#define MAX_FD_SIZE 1024
+#define MAX_FD_SIZE 32768
 #define MAX_REGISTER_INFO 64
 #define MAX_IGNORE_INFO 64
 #define MAX_EXEMPTED_FDS 128
+
+#define FD_ALLOW(ctx, fd)       ((ctx)->allowed_fds[(fd) >> 6] |= (1ull << ((fd) & 63)))
+#define FD_DISALLOW(ctx, fd)    ((ctx)->allowed_fds[(fd) >> 6] &= ~(1ull << ((fd) & 63)))
+#define FD_IS_ALLOWED(ctx, fd)  (((ctx)->allowed_fds[(fd) >> 6] & (1ull << ((fd) & 63))) != 0)
 
 struct register_info {
   regex_t regex;
@@ -72,7 +76,7 @@ struct zygisk_context {
   int pid;
   uint32_t flags;
   uint32_t info_flags;
-  uint8_t allowed_fds[MAX_FD_SIZE];
+  uint64_t allowed_fds[MAX_FD_SIZE / 64];
   bool fds_recorded;
   int exempted_fds[MAX_EXEMPTED_FDS];
   size_t exempted_fds_count;
@@ -463,6 +467,7 @@ static bool stash_art_page(uintptr_t addr) {
   uintptr_t stack_sz = 8u * 1024u * 1024u;
   if (getrlimit(RLIMIT_STACK, &stack_limit) == 0 && stack_limit.rlim_cur != RLIM_INFINITY) {
     stack_sz = (uintptr_t)stack_limit.rlim_cur;
+    if (stack_sz > 64u * 1024u * 1024u) stack_sz = 64u * 1024u * 1024u;
   }
   uintptr_t sp_page = (uintptr_t)&stack_limit & ~(pagesize - 1);
   uintptr_t offset = stack_sz + pagesize * 257;
@@ -1326,11 +1331,11 @@ static void rz_fork_pre(struct zygisk_context *ctx) {
 
     if (fd >= MAX_FD_SIZE) continue;
 
-    ctx->allowed_fds[fd] = 1;
+    FD_ALLOW(ctx, fd);
   }
 
   /* INFO: The dirfd should not be allowed */
-  if (dfd >= 0 && dfd < MAX_FD_SIZE) ctx->allowed_fds[dfd] = 0;
+  if (dfd >= 0 && dfd < MAX_FD_SIZE) FD_DISALLOW(ctx, dfd);
 
   closedir(dir);
 
@@ -1350,7 +1355,7 @@ static void mark_fds_allowed(struct zygisk_context *ctx, JNIEnv *env, jintArray 
 
   for (jint i = 0; i < len; ++i) {
     int fd = arr[i];
-    if (fd >= 0 && fd < MAX_FD_SIZE) ctx->allowed_fds[fd] = 1;
+    if (fd >= 0 && fd < MAX_FD_SIZE) FD_ALLOW(ctx, fd);
   }
 
   (*env)->ReleaseIntArrayElements(env, fdsArray, arr, JNI_ABORT);
@@ -1375,7 +1380,7 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
 
             for (size_t i = 0; i < ctx->exempted_fds_count; i++) {
               int efd = ctx->exempted_fds[i];
-              if (efd >= 0 && efd < MAX_FD_SIZE) ctx->allowed_fds[efd] = 1;
+              if (efd >= 0 && efd < MAX_FD_SIZE) FD_ALLOW(ctx, efd);
             }
 
             goto skip_exempt;
@@ -1389,7 +1394,7 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
         (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, len, (jsize)ctx->exempted_fds_count, ctx->exempted_fds);
         for (size_t i = 0; i < ctx->exempted_fds_count; i++) {
           int fd = ctx->exempted_fds[i];
-          if (fd >= 0 && fd < MAX_FD_SIZE) ctx->allowed_fds[fd] = 1;
+          if (fd >= 0 && fd < MAX_FD_SIZE) FD_ALLOW(ctx, fd);
         }
 
         if (ctx->args.app->fds_to_ignore) *ctx->args.app->fds_to_ignore = newArray;
@@ -1423,7 +1428,7 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
   struct dirent *entry;
   while ((entry = readdir(dir))) {
     int fd = parse_int(entry->d_name);
-    if (fd < 0 || fd >= MAX_FD_SIZE || fd == dfd || ctx->allowed_fds[fd]) continue;
+    if (fd < 0 || fd >= MAX_FD_SIZE || fd == dfd || FD_IS_ALLOWED(ctx, fd)) continue;
 
     close(fd);
 
@@ -1658,7 +1663,7 @@ static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
 }
 
 static void rz_nativeSpecializeAppProcess_post(struct zygisk_context *ctx) {
-  LOGV("post specialize [%s]", ctx->process);
+  LOGV("post specialize [%s]", ctx->process ? ctx->process : "");
   rz_app_specialize_post(ctx);
 }
 
@@ -1868,11 +1873,8 @@ static bool unhook_functions(void) {
     ok &= PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo14ReopenOrDetach, true);
   else if (old__ZNK18FileDescriptorInfo10ReopenFile)
     ok &= PLT_HOOK_UNREGISTER("libandroid_runtime.so", _ZNK18FileDescriptorInfo10ReopenFile, true);
-  else {
-    LOGE("Failed to unregister _ZNK18FileDescriptorInfo14ReopenOrDetach or _ZNK18FileDescriptorInfo10ReopenFile");
-
-    ok = false;
-  }
+  else
+    LOGW("Neither ReopenOrDetach nor ReopenFile was hooked; skipping unregister");
   ok &= PLT_HOOK_UNREGISTER("libart.so", pthread_attr_setstacksize, false);
   return ok;
 }

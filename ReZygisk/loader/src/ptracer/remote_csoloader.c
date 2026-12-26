@@ -271,6 +271,16 @@ static bool elf_load_dyn_info(int fd, const ElfW(Ehdr) *eh, const ElfW(Phdr) *ph
       case DT_RELSZ:     rel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_RELA:      rela_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_RELASZ:    rela_sz = (size_t)dyn[i].d_un.d_val; break;
+#ifdef DT_RELR
+      case DT_RELR:
+        LOGE("Unsupported DT_RELR in remote ELF; rebuild with -Wl,--pack-dyn-relocs=none");
+        goto cleanup;
+#endif
+#ifdef DT_ANDROID_RELA
+      case DT_ANDROID_RELA:
+        LOGE("Unsupported DT_ANDROID_RELA in remote ELF; rebuild with -Wl,--pack-dyn-relocs=none");
+        goto cleanup;
+#endif
       case DT_JMPREL:    jmprel_vaddr = (ElfW(Addr))dyn[i].d_un.d_ptr; break;
       case DT_PLTRELSZ:  jmprel_sz = (size_t)dyn[i].d_un.d_val; break;
       case DT_PLTREL:    out->pltrel_type = (int)dyn[i].d_un.d_val; break;
@@ -771,6 +781,19 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   /* INFO: Map non-writable PT_LOAD from file */
   for (int i = 0; i < eh.e_phnum; i++) {
     if (phdr[i].p_type != PT_LOAD) continue;
+
+    if ((phdr[i].p_vaddr & (page_size - 1)) != (phdr[i].p_offset & (page_size - 1))) {
+      LOGE("remote ELF phdr %d misaligned for page size %zu (vaddr=0x%" PRIxPTR ", offset=0x%" PRIxPTR ")",
+           i, page_size, (uintptr_t)phdr[i].p_vaddr, (uintptr_t)phdr[i].p_offset);
+      args[0] = (long)remote_base;
+      args[1] = (long)map_size;
+      remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+      args[0] = remote_fd;
+      remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+      free(phdr);
+      close(fd);
+      return false;
+    }
 
     uintptr_t seg_start = (uintptr_t)phdr[i].p_vaddr + load_bias;
     uintptr_t seg_page = page_start(seg_start, page_size);

@@ -325,7 +325,7 @@ class BuildNativeOnlyTest(unittest.TestCase):
         self.assertIn("r.clone()", lib)
         self.assertEqual(dm.count("save_mns_fd(pid as i32"), 1)
         self.assertIn("let json = format_zn_statuses(snapshot);", diag)
-        self.assertIn("fs::write(&tmp, json)", diag)
+        self.assertIn("write_private(&tmp, &json)", diag)
 
 
     def test_stability_batch(self):

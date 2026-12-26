@@ -389,7 +389,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     if (dynsym_shdr->sh_link < img->header->e_shnum) {
       ElfW(Shdr) *linked_strtab = shdr_base + dynsym_shdr->sh_link;
 
-      if (linked_strtab->sh_type == SHT_STRTAB) {
+      if (linked_strtab->sh_type == SHT_STRTAB && linked_strtab->sh_offset < (ElfW(Off))img->size) {
         img->strtab = linked_strtab;
         img->symstr_offset = linked_strtab->sh_offset;
         img->strtab_start = (void *)offsetOf_char(img->header, img->symstr_offset);
@@ -407,7 +407,7 @@ ElfImg *ElfImg_create(const char *elf, void *base) {
     if (symtab_shdr->sh_link < img->header->e_shnum) {
       ElfW(Shdr) *linked_strtab = shdr_base + symtab_shdr->sh_link;
 
-      if (linked_strtab->sh_type == SHT_STRTAB) {
+      if (linked_strtab->sh_type == SHT_STRTAB && linked_strtab->sh_offset < (ElfW(Off))img->size) {
         /* INFO: For linear lookup */
         img->symstr_offset_for_symtab = linked_strtab->sh_offset;
       } else {

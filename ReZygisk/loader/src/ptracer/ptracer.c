@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <elf.h>
@@ -210,6 +211,7 @@ bool inject_on_main(int pid, const char *lib_path) {
     }
 
     free_maps(local_map);
+    uintptr_t syscall_gadget = find_syscall_gadget(pid, map);
     free_maps(map);
 
     /* INFO: Linux had a bug where in some paths ptrace_message would not be cleared (#191, #171).
@@ -220,6 +222,12 @@ bool inject_on_main(int pid, const char *lib_path) {
     unsigned long ptrace_msg = 0;
     if (ptrace(PTRACE_GETEVENTMSG, pid, 0, &ptrace_msg) == -1) {
       PLOGE("Failed to get ptrace message");
+      if (syscall_gadget && remote_base && remote_size) {
+        long uargs[2] = { (long)remote_base, (long)remote_size };
+        remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, uargs, 2);
+      }
+      backup.REG_IP = (long)entry_addr;
+      (void)set_regs(pid, &backup);
 
       return false;
     }

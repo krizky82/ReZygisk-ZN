@@ -267,29 +267,29 @@ struct plt_rec {
 
 static struct plt_rec g_plt_recs[PLT_REC_MAX];
 static pthread_mutex_t g_plt_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile pid_t g_plt_lock_owner;
+static _Atomic pid_t g_plt_lock_owner;
 
 static void plt_lock(void) {
   pthread_mutex_lock(&g_plt_lock);
-  g_plt_lock_owner = (pid_t)syscall(SYS_gettid);
+  atomic_store_explicit(&g_plt_lock_owner, (pid_t)syscall(SYS_gettid), memory_order_release);
 }
 
 static void plt_unlock(void) {
-  g_plt_lock_owner = 0;
+  atomic_store_explicit(&g_plt_lock_owner, 0, memory_order_release);
   pthread_mutex_unlock(&g_plt_lock);
 }
 
 static void comp_unlock(void);
-static volatile pid_t g_comp_lock_owner;
+static _Atomic pid_t g_comp_lock_owner;
 
 /* INFO: A module fault inside an API call (bad pointer) longjmps out while this thread still
            owns one of the API locks; release all of them so later modules can still run. */
 static void release_stale_locks(void) {
   pid_t tid = (pid_t)syscall(SYS_gettid);
-  if (g_plt_lock_owner == tid) plt_unlock();
+  if (atomic_load_explicit(&g_plt_lock_owner, memory_order_acquire) == tid) plt_unlock();
   if (tid && atomic_load_explicit(&g_maps_cache_lock_owner, memory_order_acquire) == tid) maps_cache_unlock();
   ih_release_stale_locks();
-  if (tid && g_comp_lock_owner == tid) comp_unlock();
+  if (tid && atomic_load_explicit(&g_comp_lock_owner, memory_order_acquire) == tid) comp_unlock();
 }
 
 static struct plt_rec *plt_rec_find_original(const char *lib, const char *symbol, void *original) {
@@ -526,11 +526,11 @@ static pthread_mutex_t g_comp_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void comp_lock(void) {
   pthread_mutex_lock(&g_comp_lock);
-  g_comp_lock_owner = (pid_t)syscall(SYS_gettid);
+  atomic_store_explicit(&g_comp_lock_owner, (pid_t)syscall(SYS_gettid), memory_order_release);
 }
 
 static void comp_unlock(void) {
-  g_comp_lock_owner = 0;
+  atomic_store_explicit(&g_comp_lock_owner, 0, memory_order_release);
   pthread_mutex_unlock(&g_comp_lock);
 }
 

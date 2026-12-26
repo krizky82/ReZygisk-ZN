@@ -331,14 +331,12 @@ static int _linker_protect_gnu_relro(struct csoloader_elf *img) {
   for (int i = 0; i < img->header->e_phnum; i++) {
     if (phdr[i].p_type != PT_GNU_RELRO) continue;
 
-    /* AOSP comment: Tricky: what happens when the relro segment does not start
-                       or end at page boundaries? We're going to be over-protective
-                       here and put every page touched by the segment as read-only. */
+    /* Match Bionic ProtectRelro(): round end DOWN so .data/.bss sharing a 16 KB
+       page with the tail of PT_GNU_RELRO is never marked PROT_READ. */
     ElfW(Addr) seg_page_start = _page_start(phdr[i].p_vaddr + load_bias);
-    ElfW(Addr) seg_page_end = _page_end(phdr[i].p_vaddr + phdr[i].p_memsz + load_bias);
+    ElfW(Addr) seg_page_end = _page_start(phdr[i].p_vaddr + phdr[i].p_memsz + load_bias);
+    if (seg_page_end <= seg_page_start) continue;
     size_t seg_size = seg_page_end - seg_page_start;
-
-    if (seg_size == 0) continue;
 
     int ret = mprotect((void *)seg_page_start, seg_size, PROT_READ);
     if (ret < 0) {
@@ -620,6 +618,13 @@ static size_t phdr_get_load_size(const ElfW(Phdr) *phdr, size_t length, ElfW(Add
 }
 
 static int _linker_load_one_segment(int fd, ElfW(Phdr) *phdr, ElfW(Addr) bias, off_t file_off) {
+  if ((phdr->p_vaddr & (system_page_size - 1)) != (phdr->p_offset & (system_page_size - 1))) {
+    LOGE("Segment vaddr/offset misaligned for page size %zu (vaddr=0x%" PRIxPTR ", offset=0x%" PRIxPTR ")",
+         system_page_size, (uintptr_t)phdr->p_vaddr, (uintptr_t)phdr->p_offset);
+
+    return -1;
+  }
+
   ElfW(Addr) seg_start = phdr->p_vaddr + bias;
   ElfW(Addr) seg_end = seg_start + phdr->p_memsz;
   ElfW(Addr) file_end = seg_start + phdr->p_filesz;
@@ -748,7 +753,18 @@ void *linker_load_library_manually(const char *lib_path, struct loaded_dep *out)
       return NULL;
     }
 
-    void *base = mmap(hint, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+#ifdef MAP_FIXED_NOREPLACE
+    void *base = mmap(hint, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+#else
+    void *base = mmap(hint, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base != MAP_FAILED && base != hint) {
+      munmap(base, out->map_size);
+      base = MAP_FAILED;
+    }
+#endif
+    if (base == MAP_FAILED) {
+      base = mmap(NULL, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
   #else
     void *base = mmap(NULL, out->map_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   #endif
@@ -2226,7 +2242,7 @@ bool linker_link(struct linker *linker) {
     void *page_start = (void *)(((uintptr_t)linker->img->base + main_phdr[j].p_vaddr - linker->img->bias) & ~(system_page_size - 1));
     size_t page_len = _page_end(main_phdr[j].p_vaddr + main_phdr[j].p_memsz) - _page_start(main_phdr[j].p_vaddr);
 
-    if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE | (main_phdr[j].p_flags & PF_X ? PROT_EXEC : 0)) != 0)
+    if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE) != 0)
       LOGW("mprotect failed to make main image segment %d writable: %s", j, strerror(errno));
   }
 
@@ -2241,7 +2257,7 @@ bool linker_link(struct linker *linker) {
       void *page_start = (void *)(((uintptr_t)dep->img->base + dep_phdr[j].p_vaddr - dep->img->bias) & ~(system_page_size - 1));
       size_t page_len = _page_end(dep_phdr[j].p_vaddr + dep_phdr[j].p_memsz) - _page_start(dep_phdr[j].p_vaddr);
 
-      if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE | (dep_phdr[j].p_flags & PF_X ? PROT_EXEC : 0)) != 0)
+      if (mprotect(page_start, page_len, PROT_READ | PROT_WRITE) != 0)
         LOGW("mprotect failed for make segment %d in %s writable: %s", j, dep->img->elf, strerror(errno));
     }
   }

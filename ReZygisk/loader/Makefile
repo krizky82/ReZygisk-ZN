@@ -24,7 +24,8 @@ LOADER_CFLAGS = -std=c23 -D_GNU_SOURCE -Wall -Wextra -fno-rtti -fno-exceptions  
 
 COMMON_LDFLAGS = -static-libstdc++ -Wl,--build-id=sha1 -Wl,--no-rosegment           \
 				 -Wl,--no-undefined-version -Wl,--fatal-warnings -Wl,--no-undefined \
-				 -Qunused-arguments -Wl,--gc-sections
+				 -Qunused-arguments -Wl,--gc-sections -Wl,-z,max-page-size=16384    \
+				 -Wl,--pack-dyn-relocs=none
 
 COMMON_SRCS = src/common/daemon.c src/common/elf_util.c \
 			  src/common/misc.c src/common/socket_utils.c

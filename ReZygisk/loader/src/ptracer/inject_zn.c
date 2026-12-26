@@ -499,6 +499,8 @@ bool inject_zn_on_main(int pid, const char *loader_path, const char *program) {
   uintptr_t plan_addr = (uintptr_t)remote_syscall(pid, &regs, syscall_gadget, SYS_mmap, margs, 6);
   if (plan_addr == 0 || plan_addr >= (uintptr_t)-4095) {
     LOGE("zn-inject: remote mmap for plan scratch failed");
+    long largs[2] = { (long)loader_base, (long)loader_size };
+    remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, largs, 2);
 
     return zn_fail_restore(pid, addr_of_entry_addr, entry_addr, &backup);
   }
@@ -536,6 +538,8 @@ bool inject_zn_on_main(int pid, const char *loader_path, const char *program) {
     LOGE("zn-inject: no modules pumped");
     long uargs[2] = { (long)plan_addr, (long)plan_map_size };
     remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, uargs, 2);
+    long largs[2] = { (long)loader_base, (long)loader_size };
+    remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, largs, 2);
 
     return zn_fail_restore(pid, addr_of_entry_addr, entry_addr, &backup);
   }
@@ -548,6 +552,8 @@ bool inject_zn_on_main(int pid, const char *loader_path, const char *program) {
     }
     long uargs[2] = { (long)plan_addr, (long)plan_map_size };
     remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, uargs, 2);
+    long largs[2] = { (long)loader_base, (long)loader_size };
+    remote_syscall(pid, &regs, syscall_gadget, SYS_munmap, largs, 2);
 
     return zn_fail_restore(pid, addr_of_entry_addr, entry_addr, &backup);
   }

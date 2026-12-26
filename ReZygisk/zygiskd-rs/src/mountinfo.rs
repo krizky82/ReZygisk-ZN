@@ -39,7 +39,9 @@ pub fn targets_to_unmount(content: &str, source_name: &str, also_worker: bool) -
         id: u32,
         root: &'a str,
         target: &'a str,
+        fstype: &'a str,
         source: &'a str,
+        super_opts: &'a str,
     }
 
     let mut entries = Vec::new();
@@ -51,9 +53,11 @@ pub fn targets_to_unmount(content: &str, source_name: &str, also_worker: bool) -
         let Some(target) = pre.next() else { continue };
 
         let mut post = after.split_ascii_whitespace();
-        let Some(source) = post.nth(1) else { continue };
+        let Some(fstype) = post.next() else { continue };
+        let Some(source) = post.next() else { continue };
+        let super_opts = post.next().unwrap_or("");
 
-        entries.push(Entry { id, root, target, source });
+        entries.push(Entry { id, root, target, fstype, source, super_opts });
     }
 
     // KernelSU may mount the modules image from a loop device; every mount backed by it is ours.
@@ -73,6 +77,9 @@ pub fn targets_to_unmount(content: &str, source_name: &str, also_worker: bool) -
                 || (also_worker && e.source == "worker")
                 || e.target.starts_with("/data/adb/modules")
                 || e.root.starts_with("/adb/modules/")
+                || (e.fstype == "overlay"
+                    && (e.super_opts.contains("/data/adb/modules")
+                        || e.super_opts.contains("/adb/modules")))
                 || ksu_loop_source.is_some_and(|s| e.source == s)
         })
         .collect();

@@ -221,6 +221,10 @@ static uintptr_t remote_call_impl(int pid, struct user_regs_struct *regs, uintpt
 
   regs->regs[30] = return_addr;
   regs->REG_IP = func_addr;
+#ifdef __aarch64__
+  /* INFO: Clear PSTATE.BTYPE (bits 11:10) so entering a BTI-guarded page doesn't SIGILL. */
+  regs->pstate &= ~(0x3ULL << 10);
+#endif
 
   if (!set_regs(pid, regs)) {
     LOGE("failed to set regs");

@@ -73,7 +73,7 @@ int zn_run_guarded(zn_guarded_fn fn, void *arg, uintptr_t *fault_addr) {
   struct sigaction sa;
   memset(&sa, 0, sizeof(sa));
   sa.sa_sigaction = guard_handler;
-  sa.sa_flags = SA_SIGINFO;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigemptyset(&sa.sa_mask);
 
   int installed = 0;

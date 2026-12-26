@@ -33,27 +33,31 @@ if [ -n "$DIAG_JSON" ]; then
 fi
 
 STAMP=$(/system/bin/date +%Y%m%d-%H%M%S 2>/dev/null || echo now)
-OUTDIR=/sdcard/Download
-[ -d "$OUTDIR" ] || OUTDIR=/data/local/tmp
-OUT="$OUTDIR/ReZygisk-ZN-diag-$STAMP.txt"
+OUTDIR=/data/adb/rezygisk-zn
+[ -d "$OUTDIR" ] || OUTDIR="$MODDIR"
+OUT="$OUTDIR/diag-$STAMP.txt"
 
-{
-  echo "=== ReZygisk + ZN Diagnostic Report ($STAMP) ==="
-  echo ""
-  echo "--- status.json ---"
-  printf '%s\n' "${STATUS_JSON:-unavailable}"
-  echo ""
-  echo "--- diag.json ---"
-  printf '%s\n' "${DIAG_JSON:-unavailable}"
-  echo ""
-  echo "--- recent logs ---"
-  if [ -r "$WEB/zn_logs.sh" ]; then
-    /system/bin/sh "$WEB/zn_logs.sh" all 2>/dev/null || true
-  fi
-} > "$OUT" 2>/dev/null
+(
+  umask 077
+  {
+    echo "=== ReZygisk + ZN Diagnostic Report ($STAMP) ==="
+    echo ""
+    echo "--- status.json ---"
+    printf '%s\n' "${STATUS_JSON:-unavailable}"
+    echo ""
+    echo "--- diag.json ---"
+    printf '%s\n' "${DIAG_JSON:-unavailable}"
+    echo ""
+    echo "--- recent logs ---"
+    if [ -r "$WEB/zn_logs.sh" ]; then
+      /system/bin/sh "$WEB/zn_logs.sh" all 2>/dev/null || true
+    fi
+  } > "$OUT" 2>/dev/null
+  /system/bin/chmod 0600 "$OUT" 2>/dev/null || true
+)
 
 if [ -s "$OUT" ]; then
-  echo "Saved full report to: $OUT"
+  echo "Saved private report (0600) to: $OUT"
 else
   echo "Warning: could not write report file to $OUT"
 fi

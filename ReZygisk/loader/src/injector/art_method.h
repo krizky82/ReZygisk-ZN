@@ -62,10 +62,19 @@ static inline bool amethod_init(JNIEnv *env) {
 
   jmethodID get_declared_constructors = (*env)->GetMethodID(env, clz, "getDeclaredConstructors", "()[Ljava/lang/reflect/Constructor;");
   (*env)->DeleteLocalRef(env, clz);
+  if (!get_declared_constructors || (*env)->ExceptionCheck(env)) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, throwable);
+    if (clazz) (*env)->DeleteLocalRef(env, clazz);
+
+    return false;
+  }
 
   jobjectArray constructors = (jobjectArray)(*env)->CallObjectMethod(env, throwable, get_declared_constructors);
   (*env)->DeleteLocalRef(env, throwable);
-  if (!constructors || (*env)->GetArrayLength(env, constructors) < 2) {
+  if ((*env)->ExceptionCheck(env) || !constructors || (*env)->GetArrayLength(env, constructors) < 2) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (constructors) (*env)->DeleteLocalRef(env, constructors);
     LOGE("Throwable has less than 2 constructors");
 
     if (clazz) (*env)->DeleteLocalRef(env, clazz);
@@ -84,10 +93,10 @@ static inline bool amethod_init(JNIEnv *env) {
   (*env)->DeleteLocalRef(env, constructors);
   if (clazz) (*env)->DeleteLocalRef(env, clazz);
 
-  art_method_size = second - first;
+  art_method_size = second > first ? (second - first) : (first - second);
   LOGD("ArtMethod size: %zu", art_method_size);
-  if ((4 * 9 + 3 * sizeof(void *)) < art_method_size) {
-    LOGE("ArtMethod size exceeds maximum assume. There may be something wrong.");
+  if (art_method_size < 2 * sizeof(void *) || (4 * 9 + 3 * sizeof(void *)) < art_method_size) {
+    LOGE("ArtMethod size out of expected bounds (%zu). There may be something wrong.", art_method_size);
 
     return false;
   }

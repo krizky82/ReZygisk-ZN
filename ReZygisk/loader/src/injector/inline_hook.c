@@ -624,7 +624,8 @@ static bool ih_hook_locked(void *target, void *replacement, void **original) {
   patch_instructions(target, patch, words);
 
   __builtin___clear_cache((char *)target, (char *)target + words * 4);
-  protect_code((uintptr_t)target, words * 4, rx_prot);
+  if (!protect_code((uintptr_t)target, words * 4, rx_prot))
+    LOGE("inline: failed to restore RX protection at %p", target);
 
   e->target = target;
   e->tramp = tramp;
@@ -650,7 +651,8 @@ static bool ih_unhook_locked(void *target) {
   patch_instructions(target, e->saved, e->stolen_words);
 
   __builtin___clear_cache((char *)target, (char *)target + e->stolen_words * 4);
-  protect_code((uintptr_t)target, e->stolen_words * 4, rx_prot);
+  if (!protect_code((uintptr_t)target, e->stolen_words * 4, rx_prot))
+    LOGE("inline: unhook failed to restore RX protection at %p", target);
 
   /* INFO: The trampoline is intentionally leaked: another thread may still be
              executing inside it, and unmapping it would crash that thread. */

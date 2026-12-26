@@ -128,20 +128,24 @@ fn create_daemon_socket() -> Option<OwnedFd> {
     if unsafe { bind(owned.as_raw_fd(), (&raw const addr).cast::<c_void>(), alen) } != 0 {
         return None;
     }
-    if unsafe { listen(owned.as_raw_fd(), 128) } != 0 {
-        return None;
-    }
+    let _ = fs::set_permissions(PATH_CP_NAME, std::os::unix::fs::PermissionsExt::from_mode(0o660));
     if let Ok(cpath) = CString::new(PATH_CP_NAME) {
         let ctx = b"u:object_r:zygisk_file:s0\0";
-        unsafe {
+        let rc = unsafe {
             lsetxattr(
                 cpath.as_ptr(),
                 c"security.selinux".as_ptr(),
                 ctx.as_ptr().cast::<c_void>(),
                 ctx.len(),
                 0,
-            );
+            )
+        };
+        if rc != 0 {
+            zn_handlers::log_warn("create_daemon_socket: lsetxattr(security.selinux) failed");
         }
+    }
+    if unsafe { listen(owned.as_raw_fd(), 128) } != 0 {
+        return None;
     }
     Some(owned)
 }
@@ -188,8 +192,8 @@ fn mns_helper_entry(cfd: RawFd, pid: i32, clean: bool, source: &str, is_magisk: 
 }
 
 fn save_mns_fd(pid: i32, clean: bool, root_kind: RootKind) -> Option<RawFd> {
+    let _build = MNS_BUILD.lock().unwrap_or_else(|p| p.into_inner());
     let start_gen = {
-        let _build = MNS_BUILD.lock().unwrap_or_else(|p| p.into_inner());
         let g = MNS_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         if clean {
             if let Some(ref fd) = g.clean {
@@ -216,6 +220,7 @@ fn save_mns_fd(pid: i32, clean: bool, root_kind: RootKind) -> Option<RawFd> {
     let self_exe = fs::read_link("/proc/self/exe")
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
+        .filter(|s| !s.ends_with(" (deleted)") && std::path::Path::new(s).exists())
         .unwrap_or_else(|| ZYGISKD_FALLBACK_PATH.to_owned());
     let c_path = CString::new(self_exe).ok()?;
     let c_proc = CString::new(argv0_str()).ok()?;

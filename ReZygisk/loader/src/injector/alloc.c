@@ -37,7 +37,13 @@ void *__wrap_realloc(void *ptr, size_t new_size) {
   }
 
   size_t usable = malloc_usable_size(ptr);
-  if (new_size <= usable) return ptr;
+  if (new_size <= usable) {
+    if (new_size < usable) {
+      memset((char *)ptr + new_size, 0, usable - new_size);
+      __asm__ volatile("" : : "r"(ptr) : "memory");
+    }
+    return ptr;
+  }
 
   void *new_ptr = malloc(new_size);
   if (!new_ptr) return NULL;

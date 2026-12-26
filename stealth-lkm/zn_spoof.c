@@ -12,7 +12,7 @@
 #include <linux/spinlock.h>
 #include <linux/pid.h>
 #include <linux/string.h>
-#include <linux/array_size.h>
+#include <linux/kernel.h>
 #include <linux/cred.h>
 #include <linux/uidgid.h>
 #include <linux/utsname.h>
@@ -320,7 +320,7 @@ static int zn_exec_open(struct inode *inode, struct file *file) {
   unsigned long flags;
   int ret = 0;
 
-  if (!uid_eq(current_euid(), GLOBAL_ROOT_UID)) return -EPERM;
+  if (!uid_eq(current_euid(), GLOBAL_ROOT_UID) || !capable(CAP_SYS_PTRACE)) return -EPERM;
 
   spin_lock_irqsave(&exec_lock, flags);
   if (atomic_read(&exec_monitor_open) != 0)
@@ -539,6 +539,12 @@ static int __init zn_spoof_init(void) {
 
   {
     int ret = register_kprobe(&exec_kprobe);
+    if (ret != 0) {
+      /* Fallback for GKI 6.6-6.12+ Clang LTO kernels where static finalize_exec may be inlined. */
+      exec_kprobe.symbol_name = "security_bprm_committed_creds";
+      exec_kprobe.addr = NULL;
+      ret = register_kprobe(&exec_kprobe);
+    }
     if (ret == 0) {
       exec_probe_registered = true;
       ret = misc_register(&zn_exec_dev);
@@ -546,12 +552,12 @@ static int __init zn_spoof_init(void) {
         exec_dev_registered = true;
         registered++;
       } else {
-        pr_warn("%s: misc_register zn_exec failed: %d\n", LOG_TAG, ret);
+        pr_debug("%s: misc_register failed: %d\n", LOG_TAG, ret);
         unregister_kprobe(&exec_kprobe);
         exec_probe_registered = false;
       }
     } else {
-      pr_warn("%s: register_kprobe finalize_exec failed: %d\n", LOG_TAG, ret);
+      pr_debug("%s: register_kprobe exec failed: %d\n", LOG_TAG, ret);
     }
   }
 
@@ -559,7 +565,7 @@ static int __init zn_spoof_init(void) {
            stealth ON while a hook is missing. On unsupported kernels the probe
            symbols above are absent, so this is also a kernel-version guard. */
   if (registered == 0 || !status_probe_registered || !exec_probe_registered) {
-    pr_warn("%s: required stealth probes unavailable; refusing to load\n", LOG_TAG);
+    pr_debug("%s: required probes unavailable; refusing to load\n", LOG_TAG);
     goto unwind;
   }
 
@@ -621,4 +627,4 @@ module_init(zn_spoof_init);
 module_exit(zn_spoof_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Spoof selected app proc io counts for ptrace stealth");
+MODULE_DESCRIPTION("Android runtime procfs helper");

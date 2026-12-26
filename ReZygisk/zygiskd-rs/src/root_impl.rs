@@ -30,6 +30,7 @@ const KSU_IOCTL_UID_SHOULD_UMOUNT: c_ulong = (3 << 30) | (0x4b << 8) | 9;
 const KSU_IOCTL_GET_MANAGER_UID: c_ulong = (2 << 30) | (0x4b << 8) | 10;
 const KSU_IOCTL_SET_FEATURE: c_ulong = (1 << 30) | (0x4b << 8) | 14;
 const KSU_IOCTL_GET_HOOK_MODE: c_ulong = (2 << 30) | (0x4b << 8) | 98;
+const KSU_IOCTL_HOOK_TYPE: c_ulong = (2 << 30) | (0x4b << 8) | 101;
 
 #[repr(C)]
 struct KsuUidGrantedRootCmd {
@@ -57,6 +58,11 @@ struct KsuSetFeatureCmd {
 #[repr(C)]
 struct KsuGetHookModeCmd {
     mode: [u8; 16],
+}
+
+#[repr(C)]
+struct KsuHookTypeCmd {
+    hook_type: [u8; 32],
 }
 
 #[cfg(target_os = "android")]
@@ -218,11 +224,16 @@ impl RootManager {
         }
 
         let mut hook_mode = KsuGetHookModeCmd { mode: [0u8; 16] };
-        unsafe {
-            ioctl(owned.as_raw_fd(), KSU_IOCTL_GET_HOOK_MODE, &raw mut hook_mode);
-        }
+        let r_mode = unsafe { ioctl(owned.as_raw_fd(), KSU_IOCTL_GET_HOOK_MODE, &raw mut hook_mode) };
+        let is_next = if r_mode == 0 && hook_mode.mode[0] != 0 {
+            true
+        } else {
+            let mut hook_type = KsuHookTypeCmd { hook_type: [0u8; 32] };
+            let r_type = unsafe { ioctl(owned.as_raw_fd(), KSU_IOCTL_HOOK_TYPE, &raw mut hook_type) };
+            r_type == 0 && hook_type.hook_type[0] != 0
+        };
 
-        let variant = if hook_mode.mode[0] != 0 { KsuVariant::Next } else { KsuVariant::Official };
+        let variant = if is_next { KsuVariant::Next } else { KsuVariant::Official };
         self.ksu_fd = Some(owned);
         self.ksu_uses_ioctl = true;
         Some(variant)
@@ -366,7 +377,9 @@ impl RootManager {
             && self.ksu_uses_ioctl {
                 let mut cmd = KsuGetManagerUidCmd { uid: 0 };
                 let r = unsafe { ioctl(fd.as_raw_fd(), KSU_IOCTL_GET_MANAGER_UID, &raw mut cmd) };
-                return r == 0 && (uid % 100_000) == (cmd.uid % 100_000);
+                return r == 0
+                    && (10_000..100_000).contains(&cmd.uid)
+                    && (uid % 100_000) == cmd.uid;
             }
         if self.ksu_supports_mgr_uid {
             let mut reply_ok: c_int = 0;
@@ -380,7 +393,9 @@ impl RootManager {
                     &raw mut reply_ok,
                 );
             }
-            return reply_ok == KSU_INSTALL_MAGIC1 && (uid % 100_000) == (mgr_uid % 100_000);
+            return reply_ok == KSU_INSTALL_MAGIC1
+                && (10_000..100_000).contains(&mgr_uid)
+                && (uid % 100_000) == mgr_uid;
         }
         let path = match variant {
             KsuVariant::Official => "/data/user_de/0/me.weishu.kernelsu",

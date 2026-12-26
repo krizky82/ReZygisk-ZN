@@ -591,6 +591,9 @@ static int setcontext_hook(uid_t uid, int is_system_server, const char *se_info,
       s->fired = 1;
       zn_hyos_broker_release();
     }
+  } else if (s->in_child) {
+    s->in_child = 0;
+    zn_hyos_broker_release();
   }
 
   return ret;

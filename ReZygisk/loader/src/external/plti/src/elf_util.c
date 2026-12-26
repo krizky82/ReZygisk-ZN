@@ -625,9 +625,11 @@ bool elfutil_get_vma_boundaries(const struct elf_image *elf, uintptr_t addr, uin
     if ((ph->p_type != PT_GNU_RELRO && ph->p_type != PT_LOAD) || ph->p_memsz == 0) continue;
 
     uintptr_t s = ((uintptr_t)elf->bias_addr_ + ph->p_vaddr) & ~(page_size - 1);
-    uintptr_t e = ((uintptr_t)elf->bias_addr_ + ph->p_vaddr + ph->p_memsz + page_size - 1) & ~(page_size - 1);
+    uintptr_t e = (ph->p_type == PT_GNU_RELRO)
+      ? (((uintptr_t)elf->bias_addr_ + ph->p_vaddr + ph->p_memsz) & ~(page_size - 1))
+      : (((uintptr_t)elf->bias_addr_ + ph->p_vaddr + ph->p_memsz + page_size - 1) & ~(page_size - 1));
 
-    if (target < s || target >= e) continue;
+    if (e <= s || target < s || target >= e) continue;
 
     if (vma_start) *vma_start = s;
     if (vma_len) *vma_len = e - s;

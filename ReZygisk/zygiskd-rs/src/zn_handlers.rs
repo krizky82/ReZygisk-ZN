@@ -423,7 +423,7 @@ pub fn companion_socket(client: RawFd, spawn: SpawnCb) {
 }
 
 /// Daemon log (logcat, WARN). Plain stderr under `cargo test`.
-fn log_warn(msg: &str) {
+pub(crate) fn log_warn(msg: &str) {
     #[cfg(all(target_os = "android", not(test)))]
     {
         let text = std::ffi::CString::new(msg.replace('\0', "")).unwrap_or_default();

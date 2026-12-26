@@ -259,7 +259,18 @@ static bool plti_internal_set_got_entry(struct elf_info *info, uintptr_t got_add
   if (!stash) {
     /* INFO: Don't call LOGE -- or else it will try to access GOT while it's being modified */
     void *hint = find_high_backup_hint(vma_len);
-    void *backup_addr = mmap(hint, vma_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void *backup_addr = MAP_FAILED;
+    if (hint) {
+#ifdef MAP_FIXED_NOREPLACE
+      backup_addr = mmap(hint, vma_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+#else
+      backup_addr = mmap(hint, vma_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (backup_addr != MAP_FAILED && backup_addr != hint) {
+        munmap(backup_addr, vma_len);
+        backup_addr = MAP_FAILED;
+      }
+#endif
+    }
     if (backup_addr == MAP_FAILED) {
       backup_addr = mmap(NULL, vma_len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
       if (backup_addr == MAP_FAILED) {
@@ -506,6 +517,8 @@ static bool plti_internal_remove_hook(struct plti *ctx, const char *lib_name, co
       return false;
     }
 
+    free((void *)ctx->hooks[i].lib_name);
+    free((void *)ctx->hooks[i].name);
     continue;
 
     /* INFO: If it doesn't match, add to the new hooks array */
@@ -553,7 +566,7 @@ bool plti_deinit(struct plti *ctx) {
     for (size_t j = 0; j < info->stashed_vma_count; j++) {
       struct stashed_vma *vma = &info->stashed_vmas[j];
 
-      if (!mremap((void *)vma->backup_addr, vma->len, vma->len, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)vma->original_addr)) {
+      if (mremap((void *)vma->backup_addr, vma->len, vma->len, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)vma->original_addr) == MAP_FAILED) {
         LOGE("Failed to restore original VMA for library %s", info->path);
 
         munmap((void *)vma->backup_addr, vma->len);
