@@ -89,12 +89,13 @@ fi
 DIAG_JSON=/data/adb/rezygisk-zn/diag.json
 if [ -s "$DIAG_JSON" ]; then
   dstats=$(/system/bin/awk '
+    function num(k,   v) { if (match($0, "\"" k "\":[[:space:]]*[0-9]+")) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); return v } return "" }
     {
-      if (match($0, /"direct":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); d = v }
-      if (match($0, /"failed":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); f = v }
-      if (match($0, /"rejects":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); r = v }
-      if (match($0, /"respawns":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); rs = v }
-      if (match($0, /"busy_retries":[[:space:]]*[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:[[:space:]]*/, "", v); br = v }
+      if ((v = num("direct")) != "") d = v
+      if ((v = num("failed")) != "") f = v
+      if ((v = num("rejects")) != "") r = v
+      if ((v = num("respawns")) != "") rs = v
+      if ((v = num("busy_retries")) != "") br = v
     }
     END { printf "%d %d %d %d %d\n", d+0, f+0, r+0, rs+0, br+0 }
   ' "$DIAG_JSON" 2>/dev/null)

@@ -479,6 +479,27 @@ static struct kretprobe io_kretprobes[] = {
 
 static bool probe_registered[ARRAY_SIZE(io_kretprobes)];
 
+static void zn_spoof_cleanup(void) {
+  if (exec_dev_registered) {
+    misc_deregister(&zn_exec_dev);
+    exec_dev_registered = false;
+  }
+  if (exec_probe_registered) {
+    unregister_kprobe(&exec_kprobe);
+    exec_probe_registered = false;
+  }
+  if (status_probe_registered) {
+    unregister_kretprobe(&status_kretprobe);
+    status_probe_registered = false;
+  }
+  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
+    if (probe_registered[i]) {
+      unregister_kretprobe(&io_kretprobes[i]);
+      probe_registered[i] = false;
+    }
+  }
+}
+
 static int __init zn_spoof_init(void) {
   int registered = 0, io_registered = 0;
 
@@ -576,50 +597,12 @@ static int __init zn_spoof_init(void) {
 unwind:
   /* INFO: init returning an error does NOT call module_exit, so release every
            probe/mdevice we registered before bailing out. */
-  if (exec_dev_registered) {
-    misc_deregister(&zn_exec_dev);
-    exec_dev_registered = false;
-  }
-  if (exec_probe_registered) {
-    unregister_kprobe(&exec_kprobe);
-    exec_probe_registered = false;
-  }
-  if (status_probe_registered) {
-    unregister_kretprobe(&status_kretprobe);
-    status_probe_registered = false;
-  }
-  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
-    if (probe_registered[i]) {
-      unregister_kretprobe(&io_kretprobes[i]);
-      probe_registered[i] = false;
-    }
-  }
-
+  zn_spoof_cleanup();
   return -ENOENT;
 }
 
 static void __exit zn_spoof_exit(void) {
-  if (exec_dev_registered) {
-    misc_deregister(&zn_exec_dev);
-    exec_dev_registered = false;
-  }
-  if (exec_probe_registered) {
-    unregister_kprobe(&exec_kprobe);
-    exec_probe_registered = false;
-  }
-
-  for (size_t i = 0; i < ARRAY_SIZE(io_kretprobes); i++) {
-    if (probe_registered[i]) {
-      unregister_kretprobe(&io_kretprobes[i]);
-      probe_registered[i] = false;
-    }
-  }
-
-  if (status_probe_registered) {
-    unregister_kretprobe(&status_kretprobe);
-    status_probe_registered = false;
-  }
-
+  zn_spoof_cleanup();
   pr_debug("%s: unloaded\n", LOG_TAG);
 }
 

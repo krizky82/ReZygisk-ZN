@@ -471,12 +471,13 @@ class BuildNativeOnlyTest(unittest.TestCase):
     def test_c07_map_fixed_noreplace(self):
         root = REPO_ROOT
         ih = (root / "ReZygisk/loader/src/injector/inline_hook.c").read_text()
-        fn = ih[ih.index("static uint8_t *alloc_near_page"):ih.index("#define INSN_BTI_JC")]
+        fn = ih[ih.index("static uint8_t *try_mmap_exact"):ih.index("#define INSN_BTI_JC")]
 
         # Reject a hint-relocated mapping: only the exact requested address is in
         # AArch64 branch range of the target.
-        self.assertIn("p != (void *)candidates[k]", fn)
-        self.assertIn("munmap(p, tramp_sz)", fn)
+        self.assertIn("p != (void *)addr", fn)
+        self.assertIn("munmap(p, len)", fn)
+        self.assertIn("try_mmap_exact(candidates[k], tramp_sz)", fn)
         self.assertIn("uintptr_t base = target & ~(uintptr_t)(ps - 1)", fn)
 
 
@@ -742,6 +743,39 @@ class PackedScriptSyntaxTest(unittest.TestCase):
         customize = self._packed("customize.sh", "patch_customize")
         self.assertRegex(customize, r'extract "\$ZIPFILE" \'action\.sh\'\s+"\$MODPATH"')
         self.assertIn('chmod 0755 "$MODPATH/action.sh"', customize)
+
+    def test_action_parses_multiline_json(self):
+        if not (Path("/system/bin/sh").exists() and Path("/system/bin/awk").exists()):
+            self.skipTest("/system/bin/sh or /system/bin/awk unavailable")
+        action_src = (REPO_ROOT / "combined/overlay/action.sh").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            moddir = Path(d)
+            web = moddir / "webroot"
+            web.mkdir()
+            action = moddir / "action.sh"
+            action.write_text(action_src)
+            (web / "zn_status.sh").write_text(
+                "#!/system/bin/sh\n"
+                "cat <<'EOF'\n"
+                '{"version":"v1.0.0 (515-abc-release) + ZN","state":{\n'
+                '  "zygisk": "ok"\n'
+                '},"lkm":1,"susfs":"v1.5.5"}\n'
+                "EOF\n"
+            )
+            (web / "zn_diag.sh").write_text(
+                "#!/system/bin/sh\n"
+                "cat <<'EOF'\n"
+                '{"mode":"kexec",\n'
+                '"traced":0,"zn_companion":1,\n'
+                '"warns":2,"errors":0}\n'
+                "EOF\n"
+            )
+            r = subprocess.run(["/system/bin/sh", str(action)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("Version: v1.0.0 (515-abc-release) + ZN", r.stdout)
+            self.assertIn("LKM: loaded · SUSFS: v1.5.5", r.stdout)
+            self.assertIn("Monitor: kexec · Companion: up · Traced spawners: 0", r.stdout)
+            self.assertIn("Counters: 2 warnings · 0 errors", r.stdout)
 
     def test_fdsan_guard_present(self):
         hook_c = (REPO_ROOT / "ReZygisk/loader/src/injector/hook.c").read_text()

@@ -69,12 +69,6 @@ static struct {
   uint64_t timeouts;
 } monitor_timing = { 0 };
 
-static uint64_t monotonic_us(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
-}
-
 static void flush_monitor_timing(void) {
   FILE *f = fopen(MONITOR_DIAG_TMP_PATH, "w");
   if (!f) return;
@@ -164,10 +158,7 @@ static bool stop_and_detach_for_handoff(int pid, int *status_out, int timeout_ms
       LOGE("monitor: timed out (%d ms) waiting for pid %d to stop; detaching", timeout_ms, pid);
       break;
     }
-    long sleep_ns = polls < 4 ? 25000L : (polls < 12 ? 100000L : 500000L);
-    polls++;
-    struct timespec nap = { .tv_sec = 0, .tv_nsec = sleep_ns };
-    nanosleep(&nap, NULL);
+    backoff_nanosleep(&polls);
   }
 
   *status_out = st;
@@ -1369,10 +1360,7 @@ static bool wait_until_stopped(pid_t pid, int timeout_ms) {
     }
 
     if (monotonic_us() >= deadline) return false;
-    long sleep_ns = polls < 4 ? 25000L : (polls < 12 ? 100000L : 500000L);
-    polls++;
-    struct timespec nap = { .tv_sec = 0, .tv_nsec = sleep_ns };
-    nanosleep(&nap, NULL);
+    backoff_nanosleep(&polls);
   }
 }
 

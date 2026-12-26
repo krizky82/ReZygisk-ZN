@@ -91,12 +91,11 @@ contains "026 unknown manager msg" "Install from recovery is not supported" "$r"
 r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 API=25);                            check "026 sdk 25 passes" "0" "${r%%|*}"
 r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 API=24);                            check "026 sdk 24 aborts" "99" "${r%%|*}"
 contains "026 sdk msg" "Minimal supported sdk is 25" "$r"
-for a in arm arm64 x86 x64; do
-  r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 ARCH=$a);                         check "026 arch $a passes" "0" "${r%%|*}"
+r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 ARCH=arm64);                        check "026 arch arm64 passes" "0" "${r%%|*}"
+for a in arm x86 x64 riscv64 x86_64; do
+  r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 ARCH=$a);                         check "026 arch $a aborts" "99" "${r%%|*}"
+  contains "026 arch $a msg" "This module is arm64 only (got: $a)" "$r"
 done
-r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 ARCH=riscv64);                      check "026 arch riscv64 aborts" "99" "${r%%|*}"
-contains "026 arch msg" "Unsupported platform: riscv64" "$r"
-r=$(run_gates BOOTMODE=true MAGISK_VER_CODE=26402 ARCH=x86_64);                       check "026 arch x86_64 (not x64) aborts" "99" "${r%%|*}"
 
 # ---------------------------------------------------------------- RULE-027
 command -v unzip >/dev/null && command -v zip >/dev/null && command -v sha256sum >/dev/null \

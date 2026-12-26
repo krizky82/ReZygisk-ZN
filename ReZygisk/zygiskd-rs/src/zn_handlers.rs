@@ -345,32 +345,27 @@ pub fn start_companion(client: RawFd, spawn: SpawnCb) {
                 }
             });
         }
-        let waiters = {
-            let mut starting = ZN_STARTING.lock().unwrap_or_else(|p| p.into_inner());
-            starting
-                .iter()
-                .position(|(k, _)| k == &id)
-                .map_or_default(|i| starting.swap_remove(i).1)
-        };
-        for wfd in waiters {
-            let _ = write_all(wfd.as_raw_fd(), &[response]);
-        }
+        finish_starting(&id, response);
     });
 
     if let Ok(handle) = spawned {
         crate::track_worker(handle);
     } else {
         log_warn("StartZnCompanion: failed creating worker thread");
-        let waiters = {
-            let mut starting = ZN_STARTING.lock().unwrap_or_else(|p| p.into_inner());
-            starting
-                .iter()
-                .position(|(k, _)| k == &id_for_err)
-                .map_or_default(|i| starting.swap_remove(i).1)
-        };
-        for wfd in waiters {
-            let _ = write_all(wfd.as_raw_fd(), &[0]);
-        }
+        finish_starting(&id_for_err, 0);
+    }
+}
+
+fn finish_starting(id: &str, response: u8) {
+    let waiters = {
+        let mut starting = ZN_STARTING.lock().unwrap_or_else(|p| p.into_inner());
+        starting
+            .iter()
+            .position(|(k, _)| k == id)
+            .map_or_default(|i| starting.swap_remove(i).1)
+    };
+    for wfd in waiters {
+        let _ = write_all(wfd.as_raw_fd(), &[response]);
     }
 }
 

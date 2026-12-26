@@ -57,6 +57,10 @@ uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map);
 
 bool wait_for_ptrace_syscall_stop(int pid, int *status);
 
+uint64_t monotonic_us(void);
+
+void backoff_nanosleep(int *polls);
+
 int fork_dont_care();
 
 void wait_for_trace(int pid, int *status, int flags);

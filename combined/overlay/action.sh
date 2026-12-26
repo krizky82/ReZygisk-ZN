@@ -15,21 +15,37 @@ if [ -r "$WEB/zn_diag.sh" ]; then
 fi
 
 if [ -n "$STATUS_JSON" ]; then
-  ver=$(printf '%s' "$STATUS_JSON" | /system/bin/awk 'match($0, /"version":"[^"]*"/) { s = substr($0, RSTART+11, RLENGTH-12); print s; exit }')
-  lkm=$(printf '%s' "$STATUS_JSON" | /system/bin/awk 'match($0, /"lkm":[0-9]+/) { s = substr($0, RSTART+6, RLENGTH-6); print s; exit }')
-  sus=$(printf '%s' "$STATUS_JSON" | /system/bin/awk 'match($0, /"susfs":"[^"]*"/) { s = substr($0, RSTART+9, RLENGTH-10); print s; exit }')
-  echo "Version: ${ver:-unknown}"
-  echo "LKM: $([ "$lkm" = "1" ] && echo loaded || echo off) · SUSFS: ${sus:-none}"
+  printf '%s\n' "$STATUS_JSON" | /system/bin/awk '
+    function jstr(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART+length(k)+4, RLENGTH-length(k)-5) : "" }
+    function jnum(k) { return match($0, "\"" k "\":[0-9]+") ? substr($0, RSTART+length(k)+3, RLENGTH-length(k)-3) : "" }
+    {
+      if (ver == "" && (v = jstr("version")) != "") ver = v
+      if (lkm == "" && (v = jnum("lkm")) != "") lkm = v
+      if (sus == "" && (v = jstr("susfs")) != "") sus = v
+    }
+    END {
+      printf "Version: %s\nLKM: %s · SUSFS: %s\n", (ver != "" ? ver : "unknown"), (lkm == "1" ? "loaded" : "off"), (sus != "" ? sus : "none")
+    }
+  '
 fi
 
 if [ -n "$DIAG_JSON" ]; then
-  mode=$(printf '%s' "$DIAG_JSON" | /system/bin/awk 'match($0, /"mode":"[^"]*"/) { s = substr($0, RSTART+8, RLENGTH-9); print s; exit }')
-  traced=$(printf '%s' "$DIAG_JSON" | /system/bin/awk 'match($0, /"traced":[0-9]+/) { s = substr($0, RSTART+9, RLENGTH-9); print s; exit }')
-  comp=$(printf '%s' "$DIAG_JSON" | /system/bin/awk 'match($0, /"zn_companion":[0-9]+/) { s = substr($0, RSTART+15, RLENGTH-15); print s; exit }')
-  warns=$(printf '%s' "$DIAG_JSON" | /system/bin/awk 'match($0, /"warns":[0-9]+/) { s = substr($0, RSTART+8, RLENGTH-8); print s; exit }')
-  errs=$(printf '%s' "$DIAG_JSON" | /system/bin/awk 'match($0, /"errors":[0-9]+/) { s = substr($0, RSTART+9, RLENGTH-9); print s; exit }')
-  echo "Monitor: ${mode:-unknown} · Companion: $([ "$comp" = "1" ] && echo up || echo down) · Traced spawners: ${traced:-?}"
-  echo "Counters: ${warns:-0} warnings · ${errs:-0} errors"
+  printf '%s\n' "$DIAG_JSON" | /system/bin/awk '
+    function jstr(k) { return match($0, "\"" k "\":\"[^\"]*\"") ? substr($0, RSTART+length(k)+4, RLENGTH-length(k)-5) : "" }
+    function jnum(k) { return match($0, "\"" k "\":[0-9]+") ? substr($0, RSTART+length(k)+3, RLENGTH-length(k)-3) : "" }
+    {
+      if (mode == "" && (v = jstr("mode")) != "") mode = v
+      if (traced == "" && (v = jnum("traced")) != "") traced = v
+      if (comp == "" && (v = jnum("zn_companion")) != "") comp = v
+      if (warns == "" && (v = jnum("warns")) != "") warns = v
+      if (errs == "" && (v = jnum("errors")) != "") errs = v
+    }
+    END {
+      printf "Monitor: %s · Companion: %s · Traced spawners: %s\nCounters: %s warnings · %s errors\n", \
+        (mode != "" ? mode : "unknown"), (comp == "1" ? "up" : "down"), (traced != "" ? traced : "?"), \
+        (warns != "" ? warns : "0"), (errs != "" ? errs : "0")
+    }
+  '
 fi
 
 STAMP=$(/system/bin/date +%Y%m%d-%H%M%S 2>/dev/null || echo now)

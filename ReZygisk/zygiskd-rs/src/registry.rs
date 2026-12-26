@@ -61,20 +61,8 @@ impl Registry {
     }
 
     /// True if `pid` or an ancestor (<= MAX_HOPS) is a live target registered for `id`.
-    pub fn in_target_tree_for_id(&self, mut pid: i32, id: &str, proc: &dyn Proc) -> bool {
-        for _ in 0..MAX_HOPS {
-            if pid <= 1 {
-                return false;
-            }
-            if self.has_live_id(pid, id, proc) {
-                return true;
-            }
-            match proc.ppid(pid) {
-                Some(p) => pid = p,
-                None => return false,
-            }
-        }
-        false
+    pub fn in_target_tree_for_id(&self, pid: i32, id: &str, proc: &dyn Proc) -> bool {
+        any_ancestor(pid, proc, |p| self.has_live_id(p, id, proc))
     }
 
     fn is_live_target(&self, pid: i32, proc: &dyn Proc) -> bool {
@@ -83,29 +71,17 @@ impl Registry {
             .any(|e| e.pid == pid && e.start != 0 && proc.starttime(pid) == Some(e.start))
     }
 
-    pub fn in_target_tree(&self, mut pid: i32, proc: &dyn Proc) -> bool {
-        for _ in 0..MAX_HOPS {
-            if pid <= 1 {
-                return false;
-            }
-            if self.is_live_target(pid, proc) {
-                return true;
-            }
-            match proc.ppid(pid) {
-                Some(p) => pid = p,
-                None => return false,
-            }
-        }
-        false
+    pub fn in_target_tree(&self, pid: i32, proc: &dyn Proc) -> bool {
+        any_ancestor(pid, proc, |p| self.is_live_target(p, proc))
     }
 }
 
-pub fn is_descendant(mut pid: i32, ancestor: i32, proc: &dyn Proc) -> bool {
+fn any_ancestor(mut pid: i32, proc: &dyn Proc, mut pred: impl FnMut(i32) -> bool) -> bool {
     for _ in 0..MAX_HOPS {
         if pid <= 1 {
             return false;
         }
-        if pid == ancestor {
+        if pred(pid) {
             return true;
         }
         match proc.ppid(pid) {
@@ -114,6 +90,10 @@ pub fn is_descendant(mut pid: i32, ancestor: i32, proc: &dyn Proc) -> bool {
         }
     }
     false
+}
+
+pub fn is_descendant(pid: i32, ancestor: i32, proc: &dyn Proc) -> bool {
+    any_ancestor(pid, proc, |p| p == ancestor)
 }
 
 #[cfg(test)]

@@ -32,12 +32,15 @@ VERSION_RE = re.compile(rb"v\d+\.\d+\.\d+-(\d+)-([0-9a-z]+)-(?:release|debug)")
 
 
 def build_version(blobs: dict) -> tuple:
-    """The (code, hash) every native lib was stamped with; they must all agree."""
+    """The (code, hash, full) every native lib was stamped with; they must all agree."""
     found = {}
+    first_match = None
     for name, data in blobs.items():
         m = VERSION_RE.search(data)
         if m:
             found[name] = m.group(0).decode()
+            if first_match is None:
+                first_match = m
     if len(set(found.values())) > 1:
         sys.exit("native libs carry different build versions (rebuild them together): "
                  + ", ".join(f"{n}={v}" for n, v in sorted(found.items())))
@@ -46,8 +49,7 @@ def build_version(blobs: dict) -> tuple:
     missing = sorted(set(blobs) - set(found))
     if missing:
         sys.exit("native libs missing build version stamp: " + ", ".join(missing))
-    m = VERSION_RE.search(next(iter(found.values())).encode())
-    return m.group(1).decode(), m.group(2).decode(), m.group(0).decode()
+    return first_match.group(1).decode(), first_match.group(2).decode(), first_match.group(0).decode()
 
 
 def patch_prop(text: str, version=None) -> str:
@@ -76,35 +78,21 @@ def patch_prop(text: str, version=None) -> str:
 
 
 def patch_customize(text: str) -> str:
-    # Arm64-only binaries: abort clearly on a 32-bit-only device instead of a dead install.
-    arch_block = '  ui_print "- Device platform: $ARCH"\nfi\n'
-    assert arch_block in text, "customize.sh: architecture check not found"
-    text = text.replace(
-        arch_block,
-        arch_block + '\nif [ "$ARCH" != "arm64" ]; then\n  abort "! This module is arm64 only"\nfi\n',
-        1,
+    # Arm64-only binaries: abort clearly on a non-arm64 device if upstream customize.sh wasn't already arm64-only.
+    if 'if [ "$ARCH" != "arm64" ]; then' not in text:
+        arch_block = '  ui_print "- Device platform: $ARCH"\nfi\n'
+        assert arch_block in text, "customize.sh: architecture check not found"
+        text = text.replace(
+            arch_block,
+            arch_block + '\nif [ "$ARCH" != "arm64" ]; then\n  abort "! This module is arm64 only"\nfi\n',
+            1,
+        )
+    assert "SUPPORTS_32BIT" not in text and "armeabi" not in text, (
+        "customize.sh: multi-arch upstream zip is not supported (expected arm64-only customize.sh)"
     )
 
-    # The machikado/misaki files are dropped, so their extract calls must go too.
+    # Drop any machikado/misaki extract calls if present.
     text = re.sub(r"^\s*extract \"\$ZIPFILE\" '(?:machikado\.[^']+|misaki\.sig)'.*\n", "", text, flags=re.M)
-    # Arm64-only build (Q14): drop every 32-bit / x86 branch from the packaged installer instead
-    # of leaving them dead behind SUPPORTS_32BIT=false. Upstream customize.sh is untouched.
-    detect32 = re.compile(
-        r'if \[\[ "\$CPU_ABIS" == \*"x86"\* && "\$CPU_ABIS" != "x86_64" \|\| "\$CPU_ABIS" == \*"armeabi"\* \]\]; then\n'
-        r'  SUPPORTS_32BIT=true\n  ui_print "- Device supports 32-bit"\nfi\n\n'
-    )
-    text, n = detect32.subn("", text, count=1)
-    assert n == 1, "customize.sh: 32-bit detection block not found"
-    text = text.replace("SUPPORTS_32BIT=false\n", "", 1)
-    mk32 = 'if [ "$SUPPORTS_32BIT" = true ]; then\n  mkdir "$MODPATH/lib"\nfi\n\n'
-    assert mk32 in text, "customize.sh: 32-bit mkdir block not found"
-    text = text.replace(mk32, "", 1)
-    perm32 = 'if [ "$SUPPORTS_32BIT" = true ]; then\n  set_perm_recursive "$MODPATH/lib" 0 0 0755 0644 u:object_r:system_lib_file:s0\nfi\n\n'
-    assert perm32 in text, "customize.sh: 32-bit permission block not found"
-    text = text.replace(perm32, "", 1)
-    a = text.index('if [ "$ARCH" = "x86" ] || [ "$ARCH" = "x64" ]; then')
-    b = text.index('  if [ "$SUPPORTS_64BIT" = true ]; then\n    ui_print "- Extracting arm64 libraries"', a)
-    text = text[:a] + 'if [ "$ARCH" = "arm64" ]; then\n' + text[b:]
 
     svc_extract = "extract \"$ZIPFILE\" 'service.sh'      \"$MODPATH\"\n"
     assert svc_extract in text, "customize.sh: service.sh extraction line not found"
@@ -114,10 +102,12 @@ def patch_customize(text: str) -> str:
         1,
     )
 
-    # upstream puts 64-bit libs in lib64/ and only extracts known files.
-    lib_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk.so' \"$MODPATH/lib64\" true\n"
-    assert lib_line in text, "customize.sh: arm64 libzygisk extraction not found"
-    zn_line = "    extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk_zn.so' \"$MODPATH/lib64\" true\n"
+    # Inject libzygisk_zn.so and zn_spoof.ko extraction right after libzygisk.so.
+    lib_match = re.search(r"^([ \t]*)extract \"\$ZIPFILE\" 'lib/arm64-v8a/libzygisk\.so' \"\$MODPATH/lib64\" true\n", text, re.M)
+    assert lib_match, "customize.sh: arm64 libzygisk extraction not found"
+    indent = lib_match.group(1)
+    lib_line = lib_match.group(0)
+    zn_line = f"{indent}extract \"$ZIPFILE\" 'lib/arm64-v8a/libzygisk_zn.so' \"$MODPATH/lib64\" true\n"
     lkm_line = (
         "    extract \"$ZIPFILE\" 'zn_spoof.ko' \"$MODPATH\" true\n"
         "    KREL=$(cat /proc/sys/kernel/osrelease 2>/dev/null || uname -r 2>/dev/null)\n"
@@ -189,16 +179,9 @@ def patch_post_fs_data(text: str, ko_sha256: str | None = None) -> str:
     # INFO: Bounded monitor respawn supervisor (RULE-035). A crashed monitor
     #       (non-zero exit) is restarted up to 3 times per 60 s; exit code 0
     #       (ctl exit) or a disabled module ends the loop cleanly.
-    mon_launch = (
-        'if [[ "$CPU_ABIS" == *"arm64-v8a"* || "$CPU_ABIS" == *"x86_64"* ]]; then\n'
-        '  ./bin/zygisk-ptrace64 monitor &\n'
-        'else\n'
-        '  # INFO: Device is 32-bit only\n'
-        '\n'
-        '  ./bin/zygisk-ptrace32 monitor &\n'
-        'fi\n'
+    assert "zygisk-ptrace32" not in text, (
+        "post-fs-data.sh: multi-arch upstream zip is not supported (expected arm64-only post-fs-data.sh)"
     )
-    assert mon_launch in text, "post-fs-data.sh: monitor launch block not found"
     supervisor = (
         '# INFO: Bounded monitor respawn supervisor: restart a crashed monitor\n'
         '#       (non-zero exit) at most 3 times in 60 s; exit code 0 (ctl exit)\n'
@@ -231,9 +214,11 @@ def patch_post_fs_data(text: str, ko_sha256: str | None = None) -> str:
         '    /system/bin/sleep 1 2>/dev/null || sleep 1\n'
         '  done\n'
         '}\n'
-        'zn_monitor_supervise </dev/null >/dev/null 2>&1 &\n'
+        'zn_monitor_supervise </dev/null >/dev/null 2>&1 &'
     )
-    return text.replace(mon_launch, supervisor, 1)
+    text, n = re.subn(r"^\./bin/zygisk-ptrace64 monitor &$", supervisor, text, count=1, flags=re.M)
+    assert n == 1, "post-fs-data.sh: top-level arm64 monitor launch line not found"
+    return text
 
 
 def patch_service(text: str) -> str:
@@ -313,40 +298,26 @@ def write_manifest(out_path: str, written: dict, lkm_bytes: bytes) -> None:
     Path(out_path + ".manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
+def load_elf(path: str, label: str, *, require_rebrand: bool = False, expected_type=None) -> bytes:
+    data = Path(path).read_bytes()
+    if not is_aarch64_elf(data, expected_type=expected_type):
+        sys.exit(f"{label} must be an aarch64 ELF")
+    if require_rebrand and REBRAND_MARK not in data:
+        sys.exit(f"{label} does not use the rezygisk-zn path (stale build?)")
+    return data
+
+
 def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lkm_path: str, out_path: str) -> None:
-    loader_bytes = Path(loader_path).read_bytes()
-    if not is_aarch64_elf(loader_bytes):
-        sys.exit("libzygisk_zn.so must be an aarch64 ELF")
-
-    ptracer_bytes = Path(ptracer_path).read_bytes()
-    if not is_aarch64_elf(ptracer_bytes):
-        sys.exit("libzygisk_ptrace.so must be an aarch64 ELF")
-
-    daemon_bytes = Path(daemon_path).read_bytes()
-    if not is_aarch64_elf(daemon_bytes):
-        sys.exit("zygiskd must be an aarch64 ELF")
-
-    # A stale binary built before the rebrand talks to the wrong socket dir and can bring back
-    # the boot hang, so insist on the rebranded paths.
-    if REBRAND_MARK not in ptracer_bytes:
-        sys.exit("libzygisk_ptrace.so does not use the rezygisk-zn path (stale build?)")
-    if REBRAND_MARK not in daemon_bytes:
-        sys.exit("zygiskd does not use the rezygisk-zn path (stale build?)")
+    loader_bytes = load_elf(loader_path, "libzygisk_zn.so")
+    ptracer_bytes = load_elf(ptracer_path, "libzygisk_ptrace.so", require_rebrand=True)
+    daemon_bytes = load_elf(daemon_path, "zygiskd", require_rebrand=True)
 
     lkm_bytes = Path(lkm_path).read_bytes()
     if not is_aarch64_elf(lkm_bytes, expected_type=1) or b"vermagic=" not in lkm_bytes:
         sys.exit("zn_spoof.ko must be an aarch64 relocatable kernel module (ET_REL with vermagic)")
 
-    # ZYGISK_SO_ARM64 is resolved before the version check so every shipped native
-    # binary can be stamped-verified, not just the two ZN libraries (P-08).
     zygisk_so = os.environ.get("ZYGISK_SO_ARM64")
-    zb = None
-    if zygisk_so:
-        zb = Path(zygisk_so).read_bytes()
-        if not is_aarch64_elf(zb):
-            sys.exit("ZYGISK_SO_ARM64 must be an aarch64 ELF")
-        if REBRAND_MARK not in zb:
-            sys.exit("ZYGISK_SO_ARM64 does not use the rezygisk-zn path")
+    zb = load_elf(zygisk_so, "ZYGISK_SO_ARM64", require_rebrand=True) if zygisk_so else None
 
     version_blobs = {
         "libzygisk_zn.so": loader_bytes,
@@ -359,7 +330,7 @@ def main(rz_path: str, loader_path: str, ptracer_path: str, daemon_path: str, lk
     if version:
         raw_head = _git_head(REPO_ROOT / "ReZygisk")
         head = raw_head.split("+", 1)[0][:7]
-        stamp_hash = version[1] if isinstance(version[1], str) else str(version[1])
+        stamp_hash = version[1]
         if head != "unknown" and not head.startswith(stamp_hash[:7]) and not stamp_hash.startswith(head):
             print(f"WARNING: binaries are stamped {stamp_hash} but ReZygisk HEAD is {raw_head}: "
                   "they were not built from the current commit (stale BUILD_DIR?)", file=sys.stderr)

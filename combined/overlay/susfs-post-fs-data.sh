@@ -52,18 +52,16 @@ ZN_TMO=""
 
 # --- kernel stealth module --------------------------------------------------
 /system/bin/rm -f "$MODDIR/.lkm_err" 2>/dev/null || true
-if [ -f "$MODDIR/zn_spoof.ko" ] && { [ -x /data/adb/ksu/bin/ksud ] || [ -x /system/bin/insmod ]; }; then
-  if [ ! -f "$MODDIR/stealth_disabled" ]; then
+if [ -f "$MODDIR/zn_spoof.ko" ] && [ ! -f "$MODDIR/stealth_disabled" ]; then
+  _lkm_cmd=""
+  if [ -x /data/adb/ksu/bin/ksud ]; then _lkm_cmd="/data/adb/ksu/bin/ksud insmod"
+  elif [ -x /system/bin/insmod ]; then _lkm_cmd="/system/bin/insmod"
+  fi
+  if [ -n "$_lkm_cmd" ]; then
     if zn_lkm_pin_ok "$MODDIR/zn_spoof.ko" "@ZN_KO_SHA256@"; then
-      if [ -x /data/adb/ksu/bin/ksud ]; then
-        LKM_OUT=$($ZN_TMO /data/adb/ksu/bin/ksud insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
-          printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
-        }
-      else
-        LKM_OUT=$($ZN_TMO /system/bin/insmod "$MODDIR/zn_spoof.ko" 2>&1) || {
-          printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
-        }
-      fi
+      LKM_OUT=$($ZN_TMO $_lkm_cmd "$MODDIR/zn_spoof.ko" 2>&1) || {
+        printf '%s\n' "${LKM_OUT:-insmod failed}" > "$MODDIR/.lkm_err" 2>/dev/null || true
+      }
     else
       printf '%s\n' "zn_spoof.ko does not match the SHA-256 pinned at build time; not loaded (reinstall the module zip)" > "$MODDIR/.lkm_err" 2>/dev/null || true
     fi
@@ -75,21 +73,13 @@ fi
 # $MODDIR/ksu_features_disabled to leave the global KernelSU features alone).
 SUSFS_BIN=""
 SUSFS_SUB=""
-if [ -x /data/adb/ksu/bin/ksud ]; then
-  case "$($ZN_TMO /data/adb/ksu/bin/ksud susfs show version 2>/dev/null | /system/bin/head -n 1)" in
-    v[0-9]*)
-      SUSFS_BIN=/data/adb/ksu/bin/ksud
-      SUSFS_SUB=susfs
-      ;;
+for _st in /data/adb/ksu/bin/ksud /data/adb/ksu/bin/ksu_susfs; do
+  [ -x "$_st" ] || continue
+  _ss=""; case "$_st" in */ksud) _ss=susfs ;; esac
+  case "$($ZN_TMO "$_st" $_ss show version 2>/dev/null | /system/bin/head -n 1)" in
+    v[0-9]*) SUSFS_BIN="$_st"; SUSFS_SUB="$_ss"; break ;;
   esac
-fi
-if [ -z "$SUSFS_BIN" ] && [ -x /data/adb/ksu/bin/ksu_susfs ]; then
-  case "$($ZN_TMO /data/adb/ksu/bin/ksu_susfs show version 2>/dev/null | /system/bin/head -n 1)" in
-    v[0-9]*)
-      SUSFS_BIN=/data/adb/ksu/bin/ksu_susfs
-      ;;
-  esac
-fi
+done
 if [ -n "$SUSFS_BIN" ] && [ ! -f "$MODDIR/susfs_disabled" ] && [ ! -f "$MODDIR/.auto_safe_mode" ]; then
   for lib in lib64/libzygisk.so lib64/libzygisk_zn.so bin/zygisk-ptrace64 bin/zygiskd64; do
     if [ -f "$MODDIR/$lib" ]; then

@@ -33,15 +33,9 @@ const KSU_IOCTL_GET_HOOK_MODE: c_ulong = (2 << 30) | (0x4b << 8) | 98;
 const KSU_IOCTL_HOOK_TYPE: c_ulong = (2 << 30) | (0x4b << 8) | 101;
 
 #[repr(C)]
-struct KsuUidGrantedRootCmd {
+struct KsuUidQueryCmd {
     uid: u32,
-    granted: u8,
-}
-
-#[repr(C)]
-struct KsuUidShouldUmountCmd {
-    uid: u32,
-    should_umount: u8,
+    flag: u8,
 }
 
 #[repr(C)]
@@ -330,46 +324,33 @@ impl RootManager {
         }
     }
 
-    fn ksu_uid_granted_root(&self, uid: u32) -> bool {
+    fn ksu_uid_query(&self, uid: u32, ioctl_cmd: c_ulong, prctl_cmd: c_ulong) -> bool {
         if let Some(ref fd) = self.ksu_fd
             && self.ksu_uses_ioctl {
-                let mut cmd = KsuUidGrantedRootCmd { uid, granted: 0 };
-                let r = unsafe { ioctl(fd.as_raw_fd(), KSU_IOCTL_UID_GRANTED_ROOT, &raw mut cmd) };
-                return r == 0 && cmd.granted != 0;
+                let mut cmd = KsuUidQueryCmd { uid, flag: 0 };
+                let r = unsafe { ioctl(fd.as_raw_fd(), ioctl_cmd, &raw mut cmd) };
+                return r == 0 && cmd.flag != 0;
             }
-        let mut granted: u8 = 0;
+        let mut flag: u8 = 0;
         let mut result: u32 = 0;
         unsafe {
             prctl(
                 KSU_INSTALL_MAGIC1,
-                CMD_UID_GRANTED_ROOT,
+                prctl_cmd,
                 uid as c_ulong,
-                &raw mut granted,
+                &raw mut flag,
                 &raw mut result,
             );
         }
-        result as c_int == KSU_INSTALL_MAGIC1 && granted != 0
+        result as c_int == KSU_INSTALL_MAGIC1 && flag != 0
+    }
+
+    fn ksu_uid_granted_root(&self, uid: u32) -> bool {
+        self.ksu_uid_query(uid, KSU_IOCTL_UID_GRANTED_ROOT, CMD_UID_GRANTED_ROOT)
     }
 
     fn ksu_uid_should_umount(&self, uid: u32) -> bool {
-        if let Some(ref fd) = self.ksu_fd
-            && self.ksu_uses_ioctl {
-                let mut cmd = KsuUidShouldUmountCmd { uid, should_umount: 0 };
-                let r = unsafe { ioctl(fd.as_raw_fd(), KSU_IOCTL_UID_SHOULD_UMOUNT, &raw mut cmd) };
-                return r == 0 && cmd.should_umount != 0;
-            }
-        let mut umount: u8 = 0;
-        let mut result: u32 = 0;
-        unsafe {
-            prctl(
-                KSU_INSTALL_MAGIC1,
-                CMD_UID_SHOULD_UMOUNT,
-                uid as c_ulong,
-                &raw mut umount,
-                &raw mut result,
-            );
-        }
-        result as c_int == KSU_INSTALL_MAGIC1 && umount != 0
+        self.ksu_uid_query(uid, KSU_IOCTL_UID_SHOULD_UMOUNT, CMD_UID_SHOULD_UMOUNT)
     }
 
     fn ksu_uid_is_manager(&self, uid: u32, variant: KsuVariant) -> bool {

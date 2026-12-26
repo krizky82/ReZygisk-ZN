@@ -275,32 +275,28 @@ static void fdsan_restore(fdsan_set_fn set_fn, int prev) {
   if (set_fn && prev != 0) set_fn(prev);
 }
 
-DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void *fail_fn) {
+static bool try_detach_missing_fd(const void *_this, bool check_is_sock, bool check_o_path) {
   const int fd = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd));
-  /* INFO: The field offsets above are hardcoded for the current AOSP layout. Validate fd
-             before reading file_path_storage so a layout shift cannot dereference garbage. */
-  if (fd < 0 || fd >= 65536)
-    goto bypass_fd_check;
+  /* INFO: The field offsets are hardcoded for the current AOSP layout. Validate fd and
+             flags before reading file_path_storage so a layout shift bails safely. */
+  if (fd < 0 || fd >= 65536) return false;
+
+  const int fd_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd_flags));
+  if ((fd_flags & ~FD_CLOEXEC) != 0) return false;
+  if (check_is_sock) {
+    const uint8_t is_sock_raw = *(const uint8_t *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, is_sock));
+    if (is_sock_raw != 0) return false;
+  }
+  if (check_o_path) {
+    const int open_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, open_flags));
+    if (open_flags & O_PATH) return false;
+  }
 
   const void *file_path_std_string = (const void *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, file_path_storage));
   const char *file_path = read_std_string(file_path_std_string);
-  const uint8_t is_sock_raw = *(const uint8_t *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, is_sock));
-  const int fd_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd_flags));
-  const bool is_sock = is_sock_raw == 1;
-
-  /* INFO: A bool that is neither 0 nor 1, or fd_flags with bits other than FD_CLOEXEC,
-             means the struct layout no longer matches AOSP: let the original handle it. */
-  if (is_sock_raw > 1 || (fd_flags & ~FD_CLOEXEC) != 0)
-    goto bypass_fd_check;
-
-  if (!file_path || file_path[0] != '/')
-    goto bypass_fd_check;
-
-  if (is_sock)
-    goto bypass_fd_check;
-
+  if (!file_path || file_path[0] != '/') return false;
   if (strncmp(file_path, "/memfd:/boot-image-methods.art", strlen("/memfd:/boot-image-methods.art")) == 0)
-    goto bypass_fd_check;
+    return false;
 
   if (access(file_path, F_OK) == -1) {
     LOGD("Failed to open file %s, detaching it", file_path);
@@ -309,49 +305,19 @@ DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void 
     int prev_fdsan = fdsan_suppress(&fdsan_set);
     close(fd);
     fdsan_restore(fdsan_set, prev_fdsan);
-
-    return;
+    return true;
   }
+  return false;
+}
 
-  bypass_fd_check:
+DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo14ReopenOrDetach, void *_this, void *fail_fn) {
+  if (!try_detach_missing_fd(_this, true, false))
     old__ZNK18FileDescriptorInfo14ReopenOrDetach(_this, fail_fn);
 }
 
 /* INFO: Android 18 split ReopenOrDetach into ReopenFile (skips O_PATH) and DetachSocket. */
 DCL_HOOK_FUNC(void, _ZNK18FileDescriptorInfo10ReopenFile, void *_this, void *fail_fn) {
-  const int fd = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd));
-  if (fd < 0 || fd >= 65536)
-    goto bypass_fd_check;
-
-  const void *file_path_std_string = (const void *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, file_path_storage));
-  const char *file_path = read_std_string(file_path_std_string);
-  const int open_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, open_flags));
-  const int fd_flags = *(const int *)((uintptr_t)_this + offsetof(struct FileDescriptorInfo, fd_flags));
-
-  if ((fd_flags & ~FD_CLOEXEC) != 0)
-    goto bypass_fd_check;
-
-  if (!file_path || file_path[0] != '/')
-    goto bypass_fd_check;
-
-  if (open_flags & O_PATH)
-    goto bypass_fd_check;
-
-  if (strncmp(file_path, "/memfd:/boot-image-methods.art", strlen("/memfd:/boot-image-methods.art")) == 0)
-    goto bypass_fd_check;
-
-  if (access(file_path, F_OK) == -1) {
-    LOGD("Failed to open file %s, detaching it", file_path);
-
-    fdsan_set_fn fdsan_set = NULL;
-    int prev_fdsan = fdsan_suppress(&fdsan_set);
-    close(fd);
-    fdsan_restore(fdsan_set, prev_fdsan);
-
-    return;
-  }
-
-  bypass_fd_check:
+  if (!try_detach_missing_fd(_this, false, true))
     old__ZNK18FileDescriptorInfo10ReopenFile(_this, fail_fn);
 }
 

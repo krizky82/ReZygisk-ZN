@@ -247,6 +247,28 @@ function fmtUptime(sec) {
   return h ? `${h}h ${m}m` : `${m}m`;
 }
 
+function makeSwitch(checked, dataKey, dataVal, disabled = false) {
+  const label = el("label", "switch");
+  const input = el("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.disabled = disabled;
+  input.dataset[dataKey] = dataVal;
+  label.append(input, el("span", "track"));
+  return label;
+}
+
+function segmentControl(items, dataKey, activeVal) {
+  const segment = el("div", "segment");
+  items.forEach(([value, label]) => {
+    const button = el("button", "", label);
+    button.dataset[dataKey] = value;
+    button.setAttribute("aria-pressed", activeVal === value ? "true" : "false");
+    segment.append(button);
+  });
+  return segment;
+}
+
 function renderDiagnostics() {
   const diagCard = card("Diagnostics", "Live state of the daemons and the HyperOS runtime");
   if (!diag) {
@@ -342,13 +364,7 @@ function renderModules() {
     const badgeCls = mod.disabled === 1 ? "" : (loaded ? "on" : "");
     const line = row("◆", mod.name || mod.id, meta, badgeText, badgeCls);
     if (SAFE_ID.test(String(mod.id || "")) && mod.id !== "rezygisk-zn") {
-      const label = el("label", "switch");
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = mod.disabled !== 1;
-      input.dataset.modToggle = mod.id;
-      label.append(input, el("span", "track"));
-      line.append(label);
+      line.append(makeSwitch(mod.disabled !== 1, "modToggle", mod.id));
     }
     zCard.append(line);
   });
@@ -376,13 +392,7 @@ function renderModules() {
     }
     const line = row("◇", mod.name || mod.id, parts.join(" · "), badgeText, badgeCls);
     if (SAFE_ID.test(String(mod.id || "")) && mod.id !== "rezygisk-zn") {
-      const label = el("label", "switch");
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = mod.disabled !== 1;
-      input.dataset.modToggle = mod.id;
-      label.append(input, el("span", "track"));
-      line.append(label);
+      line.append(makeSwitch(mod.disabled !== 1, "modToggle", mod.id));
     }
     znCard.append(line);
   });
@@ -396,15 +406,7 @@ function actionSwitchRow(title, meta, action, checked, disabled = false) {
   const body = el("div", "body");
   body.append(el("div", "title", title));
   if (meta) body.append(el("div", "meta", meta));
-  line.append(body);
-  const label = el("label", "switch");
-  const input = el("input");
-  input.type = "checkbox";
-  input.checked = checked;
-  input.disabled = disabled;
-  input.dataset.actionToggle = action;
-  label.append(input, el("span", "track"));
-  line.append(label);
+  line.append(body, makeSwitch(checked, "actionToggle", action, disabled));
   return line;
 }
 
@@ -438,14 +440,7 @@ function renderActions() {
 function renderLogs() {
   const pageNode = el("div", "page");
   const logCard = card("Logs", "Recent lines from ReZygisk, the ZN loader and LSPosed");
-  const segment = el("div", "segment");
-  [["all", "All"], ["zn", "ZN"], ["monitor", "Monitor"], ["daemon", "Daemon"]].forEach(([value, label]) => {
-    const button = el("button", "", label);
-    button.dataset.logFilter = value;
-    button.setAttribute("aria-pressed", logFilter === value ? "true" : "false");
-    segment.append(button);
-  });
-  logCard.append(segment);
+  logCard.append(segmentControl([["all", "All"], ["zn", "ZN"], ["monitor", "Monitor"], ["daemon", "Daemon"]], "logFilter", logFilter));
   const reload = el("button", "action", "Reload logs");
   reload.dataset.action = "logs-reload";
   logCard.append(reload);

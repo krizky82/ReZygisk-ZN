@@ -57,6 +57,8 @@ struct kernel_version parse_kversion() {
   return version;
 }
 
+static struct maps_info *parse_maps_fp(FILE *fp);
+
 /* INFO: Opening /proc/.../maps leads to its access time being updated. This
            function bypasses this by reading the maps from a forked process,
            which is the same memory topology anyway. See more information in
@@ -148,14 +150,37 @@ struct maps_info *parse_maps_safe(const char *pid) {
     return NULL;
   }
 
+  struct maps_info *info_array = parse_maps_fp(fp);
+  fclose(fp);
+  if (!info_array) {
+    close(sockets[0]);
+    while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
+    return NULL;
+  }
+
+  /* INFO: Notify the children process that we are done */
+  uint8_t can_kill_itself = 1;
+  if (TEMP_FAILURE_RETRY(write(sockets[0], &can_kill_itself, sizeof(can_kill_itself))) < 0) {
+    LOGE("Failed to write to socket");
+    free_maps(info_array);
+    close(sockets[0]);
+    while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
+    return NULL;
+  }
+
+  close(sockets[0]);
+
+  /* INFO: This waitpid ensures that we only resume code execution once the child dies,
+            or the child process will become zombie as shown in /proc/<child_pid>/status */
+  while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
+
+  return info_array;
+}
+
+static struct maps_info *parse_maps_fp(FILE *fp) {
   struct maps_info *info_array = calloc(1, sizeof(struct maps_info));
   if (!info_array) {
     PLOGE("allocate memory");
-
-    fclose(fp);
-    close(sockets[0]);
-    while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
-
     return NULL;
   }
 
@@ -163,15 +188,9 @@ struct maps_info *parse_maps_safe(const char *pid) {
   info_array->maps = malloc(infos_capacity * sizeof(struct map_entry));
   if (!info_array->maps) {
     PLOGE("allocate memory for maps");
-
     free(info_array);
-    fclose(fp);
-    close(sockets[0]);
-    while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
-
     return NULL;
   }
-  info_array->length = 0;
 
   char line[1024];
   while (fgets(line, sizeof(line), fp) != NULL) {
@@ -194,14 +213,12 @@ struct maps_info *parse_maps_safe(const char *pid) {
     if (perms[1] == 'w') perms_bit |= PROT_WRITE;
     if (perms[2] == 'x') perms_bit |= PROT_EXEC;
 
-    while (isspace((unsigned char)line[path_off]))
-      path_off++;
+    while (isspace((unsigned char)line[path_off])) path_off++;
 
     char *path_str = strdup(line + path_off);
     if (!path_str) {
       PLOGE("allocate memory for map path");
-
-      goto cleanup_maps;
+      goto fail;
     }
 
     if (info_array->length >= infos_capacity) {
@@ -209,13 +226,13 @@ struct maps_info *parse_maps_safe(const char *pid) {
       struct map_entry *tmp_maps = realloc(info_array->maps, infos_capacity * sizeof(struct map_entry));
       if (!tmp_maps) {
         PLOGE("reallocate memory for maps");
-
-        goto cleanup_maps_and_path;
+        free(path_str);
+        goto fail;
       }
       info_array->maps = tmp_maps;
     }
 
-    struct map_entry new_map = {
+    info_array->maps[info_array->length++] = (struct map_entry){
       .start = start,
       .end = end,
       .perms = perms_bit,
@@ -225,51 +242,18 @@ struct maps_info *parse_maps_safe(const char *pid) {
       .inode = inode,
       .path = path_str
     };
-
-    info_array->maps[info_array->length++] = new_map;
-
-    continue;
-
-    cleanup_maps_and_path:
-      free(path_str);
-    cleanup_maps:
-      for (size_t i = 0; i < info_array->length; i++) {
-        free(info_array->maps[i].path);
-      }
-      free(info_array->maps);
-      free(info_array);
-
-      if (fp) fclose(fp);
-      close(sockets[0]);
-
-      while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
-
-      return NULL;
   }
 
-  fclose(fp);
-  fp = NULL;
-
-  /* INFO: Notify the children process that we are done */
-  uint8_t can_kill_itself = 1;
-  if (TEMP_FAILURE_RETRY(write(sockets[0], &can_kill_itself, sizeof(can_kill_itself))) < 0) {
-    LOGE("Failed to write to socket");
-
-    goto cleanup_maps;
-  }
-
-  close(sockets[0]);
-
-  /* INFO: Resize to the actual size */
   if (info_array->length > 0) {
     struct map_entry *tmp_maps = realloc(info_array->maps, info_array->length * sizeof(struct map_entry));
     if (tmp_maps) info_array->maps = tmp_maps;
   }
-  /* INFO: This waitpid ensures that we only resume code execution once the child dies,
-            or the child process will become zombie as shown in /proc/<child_pid>/status */
-  while (waitpid(ppid, NULL, 0) == -1 && errno == EINTR) {}
 
   return info_array;
+
+fail:
+  free_maps(info_array);
+  return NULL;
 }
 
 /* INFO: Accessing /proc/.../maps will update its access time. This is detectable
@@ -286,110 +270,11 @@ struct maps_info *parse_maps(const char *pid) {
   FILE *fp = fopen(path, "re");
   if (!fp) {
     PLOGE("Failed to open %s", path);
-
     return NULL;
   }
 
-  struct maps_info *info_array = calloc(1, sizeof(struct maps_info));
-  if (!info_array) {
-    PLOGE("allocate memory");
-
-    fclose(fp);
-
-    return NULL;
-  }
-
-  size_t infos_capacity = 256;
-  info_array->maps = malloc(infos_capacity * sizeof(struct map_entry));
-  if (!info_array->maps) {
-    PLOGE("allocate memory for maps");
-
-    free(info_array);
-    fclose(fp);
-
-    return NULL;
-  }
-  info_array->length = 0;
-
-  char line[1024];
-  while (fgets(line, sizeof(line), fp) != NULL) {
-    size_t llen = strlen(line);
-    if (llen > 0 && line[llen - 1] == '\n') line[llen - 1] = '\0';
-
-    uintptr_t start, end, offset;
-    unsigned int dev_major, dev_minor;
-    ino_t inode;
-    char perms[5] = { 0 };
-    int path_off;
-
-    if (sscanf(line, "%" PRIxPTR "-%" PRIxPTR " %4s %" PRIxPTR " %x:%x %lu %n",
-               &start, &end, perms, &offset, &dev_major, &dev_minor, &inode, &path_off) != 7) {
-      continue;
-    }
-
-    uint8_t perms_bit = 0;
-    if (perms[0] == 'r') perms_bit |= PROT_READ;
-    if (perms[1] == 'w') perms_bit |= PROT_WRITE;
-    if (perms[2] == 'x') perms_bit |= PROT_EXEC;
-
-    while (isspace((unsigned char)line[path_off]))
-      path_off++;
-
-    char *path_str = strdup(line + path_off);
-    if (!path_str) {
-      PLOGE("allocate memory for map path");
-
-      goto cleanup_maps;
-    }
-
-    if (info_array->length >= infos_capacity) {
-      infos_capacity *= 2;
-      struct map_entry *tmp_maps = realloc(info_array->maps, infos_capacity * sizeof(struct map_entry));
-      if (!tmp_maps) {
-        PLOGE("reallocate memory for maps");
-
-        goto cleanup_maps_and_path;
-      }
-      info_array->maps = tmp_maps;
-    }
-
-    struct map_entry new_map = {
-      .start = start,
-      .end = end,
-      .perms = perms_bit,
-      .is_private = (perms[3] == 'p'),
-      .offset = offset,
-      .dev = makedev(dev_major, dev_minor),
-      .inode = inode,
-      .path = path_str
-    };
-
-    info_array->maps[info_array->length++] = new_map;
-
-    continue;
-
-    cleanup_maps_and_path:
-      free(path_str);
-    cleanup_maps:
-      for (size_t i = 0; i < info_array->length; i++) {
-        free(info_array->maps[i].path);
-      }
-      free(info_array->maps);
-      free(info_array);
-
-      fclose(fp);
-
-      return NULL;
-  }
-
+  struct maps_info *info_array = parse_maps_fp(fp);
   fclose(fp);
-
-  /* INFO: Resize to the actual size */
-  if (info_array->length > 0) {
-    struct map_entry *tmp_maps = realloc(info_array->maps, info_array->length * sizeof(struct map_entry));
-    if (tmp_maps) info_array->maps = tmp_maps;
-  }
-
   return info_array;
 }
 

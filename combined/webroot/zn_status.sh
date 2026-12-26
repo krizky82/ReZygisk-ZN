@@ -22,17 +22,20 @@ if [ -s "$STATE" ]; then
   esac
 fi
 
+mod_meta() {
+  _md="$1"; _mid="$2"
+  name=$(/system/bin/grep -m1 '^name=' "$_md/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  [ -n "$name" ] || name="$_mid"
+  ver=$(/system/bin/grep -m1 '^version=' "$_md/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  dis=0; [ -f "$_md/disable" ] && dis=1
+}
+
 zn=''
 for f in /data/adb/modules/*/zn_modules.txt; do
   [ -f "$f" ] || continue
-  dir=${f%/*}
-  id=${dir##*/}
-  name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
-  [ -n "$name" ] || name="$id"
-  ver=$(/system/bin/grep -m1 '^version=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
+  dir=${f%/*}; id=${dir##*/}
+  mod_meta "$dir" "$id"
   rules=$(/system/bin/grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | /system/bin/tr '\n' ';' | /system/bin/tr -d '"\\')
-  dis=0
-  [ -f "$dir/disable" ] && dis=1
   zn="$zn{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"version\":\"$(clean "$ver")\",\"rules\":\"$(clean "$rules")\",\"disabled\":$dis},"
 done
 zn=${zn%,}
@@ -40,14 +43,9 @@ zn=${zn%,}
 zygisk=''
 for f in /data/adb/modules/*/zygisk/arm64-v8a.so; do
   [ -f "$f" ] || continue
-  dir=${f%/zygisk/arm64-v8a.so}
-  id=${dir##*/}
+  dir=${f%/zygisk/arm64-v8a.so}; id=${dir##*/}
   case "$id" in rezygisk|rezygisk-zn) continue ;; esac
-  name=$(/system/bin/grep -m1 '^name=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
-  [ -n "$name" ] || name="$id"
-  ver=$(/system/bin/grep -m1 '^version=' "$dir/module.prop" 2>/dev/null | /system/bin/cut -d= -f2-)
-  dis=0
-  [ -f "$dir/disable" ] && dis=1
+  mod_meta "$dir" "$id"
   zygisk="$zygisk{\"id\":\"$(clean "$id")\",\"name\":\"$(clean "$name")\",\"version\":\"$(clean "$ver")\",\"disabled\":$dis},"
 done
 zygisk=${zygisk%,}

@@ -298,25 +298,11 @@ bool trace_zygote(int pid) {
   LOGI("start tracing %d (tracer %d)", pid, getpid());
 
   int status;
-
-  struct kernel_version version = parse_kversion();
-  if (version.major > 3 || (version.major == 3 && version.minor >= 8)) {
-    if (ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_EXITKILL | PTRACE_O_TRACESECCOMP) == -1) {
-      PLOGE("seize");
-
-      return false;
-    }
-
-    WAIT_OR_DIE;
-  } else {
-    if (ptrace(PTRACE_SEIZE, pid, 0, 0) == -1) {
-      PLOGE("seize");
-
-      return false;
-    }
-
-    WAIT_OR_DIE;
+  if (ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_EXITKILL | PTRACE_O_TRACESECCOMP) == -1) {
+    PLOGE("seize");
+    return false;
   }
+  WAIT_OR_DIE;
 
   if (STOPPED_WITH(SIGSTOP, 0)) {
     ptrace(PTRACE_CONT, pid, 0, SIGSTOP);
@@ -388,28 +374,13 @@ bool trace_zn_target(int pid, const char *program) {
   LOGI("start tracing ZN target %d (%s) (tracer %d)", pid, program, getpid());
 
   int status;
-
-  struct kernel_version version = parse_kversion();
-  if (version.major > 3 || (version.major == 3 && version.minor >= 8)) {
-    /* INFO: No EXITKILL: if the tracer dies mid-injection the boot-critical target must survive. */
-    if (ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACESECCOMP) == -1) {
-      PLOGE("seize zn");
-      kill(pid, SIGCONT); /* INFO: do not leave the target in the group-stop the monitor created */
-
-      return false;
-    }
-
-    WAIT_OR_DIE
-  } else {
-    if (ptrace(PTRACE_SEIZE, pid, 0, 0) == -1) {
-      PLOGE("seize zn");
-      kill(pid, SIGCONT); /* INFO: do not leave the target in the group-stop the monitor created */
-
-      return false;
-    }
-
-    WAIT_OR_DIE
+  /* INFO: No EXITKILL: if the tracer dies mid-injection the boot-critical target must survive. */
+  if (ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACESECCOMP) == -1) {
+    PLOGE("seize zn");
+    kill(pid, SIGCONT); /* INFO: do not leave the target in the group-stop the monitor created */
+    return false;
   }
+  WAIT_OR_DIE;
 
   if (STOPPED_WITH(SIGSTOP, 0)) {
     ptrace(PTRACE_CONT, pid, 0, SIGSTOP);

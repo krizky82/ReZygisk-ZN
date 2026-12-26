@@ -263,18 +263,13 @@ pub fn handle_request_companion(client: RawFd, spawn: LegacySpawnCb) {
             let name_for_err = name.clone();
             let res = std::thread::Builder::new().spawn(move || {
                 let cfd = spawn(&name, lib_fd.as_raw_fd());
+                let spawned_fd = (cfd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(cfd) });
 
                 let failed_waiters: Vec<OwnedFd> = crate::with_modules(|list| {
                     if list.generation != start_gen {
-                        if cfd >= 0 {
-                            drop(unsafe { OwnedFd::from_raw_fd(cfd) });
-                        }
                         return Vec::new();
                     }
                     let Some(m) = list.entries.iter_mut().find(|e| e.name == name) else {
-                        if cfd >= 0 {
-                            drop(unsafe { OwnedFd::from_raw_fd(cfd) });
-                        }
                         return Vec::new();
                     };
 
@@ -286,27 +281,12 @@ pub fn handle_request_companion(client: RawFd, spawn: LegacySpawnCb) {
                         }
                     };
 
-                    if let CompanionState::Running(ref existing) = m.companion {
-                        if socket_alive(existing.as_raw_fd()) {
-                            if cfd >= 0 {
-                                drop(unsafe { OwnedFd::from_raw_fd(cfd) });
-                            }
-                        } else {
-                            m.companion = if cfd >= 0 {
-                                CompanionState::Running(unsafe { OwnedFd::from_raw_fd(cfd) })
-                            } else if cfd == -2 {
-                                CompanionState::NoEntry
-                            } else {
-                                CompanionState::NotStarted
-                            };
-                        }
-                    } else {
-                        m.companion = if cfd >= 0 {
-                            CompanionState::Running(unsafe { OwnedFd::from_raw_fd(cfd) })
-                        } else if cfd == -2 {
-                            CompanionState::NoEntry
-                        } else {
-                            CompanionState::NotStarted
+                    let already_alive = matches!(m.companion, CompanionState::Running(ref e) if socket_alive(e.as_raw_fd()));
+                    if !already_alive {
+                        m.companion = match spawned_fd {
+                            Some(fd) => CompanionState::Running(fd),
+                            None if cfd == -2 => CompanionState::NoEntry,
+                            None => CompanionState::NotStarted,
                         };
                     }
 

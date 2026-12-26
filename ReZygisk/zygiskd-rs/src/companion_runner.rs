@@ -73,129 +73,38 @@ fn safe_close_if_same(fd: RawFd, before: Option<(u64, u64)>) {
         }
 }
 
-/// Entry point for `zygiskd companion <fd>`.
-pub fn legacy_companion_entry(fd: RawFd) {
-    unsafe { signal(SIGPIPE, SIG_IGN) };
-
+fn open_companion_lib(fd: RawFd) -> Option<*mut std::ffi::c_void> {
     let mut name_buf = [0u8; 257];
-    let Ok(_) = read_string(fd, &mut name_buf) else {
-        unsafe { close(fd) };
-        return;
-    };
-
-    let Ok(lib_fd) = read_fd(fd) else {
-        unsafe { close(fd) };
-        return;
-    };
-
+    read_string(fd, &mut name_buf).ok()?;
+    let lib_fd = read_fd(fd).ok()?;
     let path = CString::new(format!("/proc/self/fd/{lib_fd}")).unwrap();
     let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
     unsafe { close(lib_fd) };
-
     if handle.is_null() {
         let _ = write_all(fd, &[0]);
-        unsafe { close(fd) };
-        return;
+        return None;
     }
-
-    let sym = unsafe { dlsym(handle, c"zygisk_companion_entry".as_ptr()) };
-    if sym.is_null() {
-        unsafe { dlclose(handle) };
-        let _ = write_all(fd, &[0]);
-        unsafe { close(fd) };
-        return;
-    }
-    let entry: LegacyCompanionEntry = unsafe { std::mem::transmute(sym) };
-
-    if write_all(fd, &[1]).is_err() {
-        unsafe { close(fd) };
-        return;
-    }
-
-    while poll_alive(fd) {
-        let Ok(client_fd) = read_fd(fd) else { break };
-        if LEGACY_CLIENT_THREADS.fetch_add(1, Ordering::Relaxed) >= LEGACY_MAX_CLIENT_THREADS {
-            LEGACY_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
-            let _ = write_all(client_fd, &[0]);
-            unsafe { close(client_fd) };
-            continue;
-        }
-        if write_all(client_fd, &[1]).is_err() {
-            LEGACY_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
-            unsafe { close(client_fd) };
-            continue;
-        }
-        let spawned = thread::Builder::new().spawn(move || {
-            let st0 = fstat_dev_ino(client_fd);
-            entry(client_fd);
-            safe_close_if_same(client_fd, st0);
-            LEGACY_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
-        });
-        if spawned.is_err() {
-            LEGACY_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
-            unsafe { close(client_fd) };
-        }
-    }
-
-    unsafe { close(fd) };
+    Some(handle)
 }
 
-/// Entry point for `zygiskd zn-companion <fd>`.
-pub fn zn_companion_entry(fd: RawFd) {
-    unsafe { signal(SIGPIPE, SIG_IGN) };
-
-    let mut name_buf = [0u8; 256];
-    let Ok(_) = read_string(fd, &mut name_buf) else {
-        unsafe { close(fd) };
-        return;
-    };
-
-    let Ok(lib_fd) = read_fd(fd) else {
-        unsafe { close(fd) };
-        return;
-    };
-
-    let path = CString::new(format!("/proc/self/fd/{lib_fd}")).unwrap();
-    let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
-    unsafe { close(lib_fd) };
-
-    if handle.is_null() {
-        let _ = write_all(fd, &[0]);
-        unsafe { close(fd) };
-        return;
-    }
-
-    let sym = unsafe { dlsym(handle, c"zn_companion_module".as_ptr()) };
-    let module = sym as *const ZygiskNextCompanionModule;
-    if module.is_null() || unsafe { (*module).on_companion_loaded.is_none() } {
-        unsafe { dlclose(handle) };
-        let _ = write_all(fd, &[0]);
-        unsafe { close(fd) };
-        return;
-    }
-
-    if write_all(fd, &[1]).is_err() {
-        unsafe { close(fd) };
-        return;
-    }
-
-    if let Some(loaded) = unsafe { (*module).on_companion_loaded } {
-        loaded();
-    }
-
-    let on_connected = unsafe { (*module).on_module_connected };
-
+fn run_companion_loop(
+    fd: RawFd,
+    counter: &'static AtomicI32,
+    max_threads: i32,
+    mut recv: impl FnMut(RawFd) -> Option<(RawFd, u8)>,
+    on_client: Option<unsafe extern "C" fn(c_int)>,
+) {
     while poll_alive(fd) {
-        let Ok((client_fd, flag)) = read_fd_with_flag(fd) else { break };
-        let Some(cb) = on_connected else {
+        let Some((client_fd, flag)) = recv(fd) else { break };
+        let Some(cb) = on_client else {
             if flag == 1 {
                 let _ = write_all(client_fd, &[0]);
             }
             unsafe { close(client_fd) };
             continue;
         };
-        if ZN_CLIENT_THREADS.fetch_add(1, Ordering::Relaxed) >= ZN_MAX_CLIENT_THREADS {
-            ZN_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
+        if counter.fetch_add(1, Ordering::Relaxed) >= max_threads {
+            counter.fetch_sub(1, Ordering::Relaxed);
             if flag == 1 {
                 let _ = write_all(client_fd, &[0]);
             }
@@ -203,23 +112,78 @@ pub fn zn_companion_entry(fd: RawFd) {
             continue;
         }
         if flag == 1 && write_all(client_fd, &[1]).is_err() {
-            ZN_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
+            counter.fetch_sub(1, Ordering::Relaxed);
             unsafe { close(client_fd) };
             continue;
         }
         let spawned = thread::Builder::new().spawn(move || {
             let st0 = fstat_dev_ino(client_fd);
-            cb(client_fd);
+            unsafe { cb(client_fd) };
             safe_close_if_same(client_fd, st0);
-            ZN_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
+            counter.fetch_sub(1, Ordering::Relaxed);
         });
         if spawned.is_err() {
-            ZN_CLIENT_THREADS.fetch_sub(1, Ordering::Relaxed);
+            counter.fetch_sub(1, Ordering::Relaxed);
             unsafe { close(client_fd) };
         }
     }
+}
 
-    unsafe { close(fd) };
+/// Entry point for `zygiskd companion <fd>`.
+pub fn legacy_companion_entry(fd: RawFd) {
+    let _guard = unsafe { OwnedFd::from_raw_fd(fd) };
+    unsafe { signal(SIGPIPE, SIG_IGN) };
+
+    let Some(handle) = open_companion_lib(fd) else { return };
+    let sym = unsafe { dlsym(handle, c"zygisk_companion_entry".as_ptr()) };
+    if sym.is_null() {
+        unsafe { dlclose(handle) };
+        let _ = write_all(fd, &[0]);
+        return;
+    }
+    let entry: LegacyCompanionEntry = unsafe { std::mem::transmute(sym) };
+    if write_all(fd, &[1]).is_err() {
+        return;
+    }
+
+    run_companion_loop(
+        fd,
+        &LEGACY_CLIENT_THREADS,
+        LEGACY_MAX_CLIENT_THREADS,
+        |f| read_fd(f).ok().map(|c| (c, 1)),
+        Some(unsafe { std::mem::transmute::<LegacyCompanionEntry, unsafe extern "C" fn(c_int)>(entry) }),
+    );
+}
+
+/// Entry point for `zygiskd zn-companion <fd>`.
+pub fn zn_companion_entry(fd: RawFd) {
+    let _guard = unsafe { OwnedFd::from_raw_fd(fd) };
+    unsafe { signal(SIGPIPE, SIG_IGN) };
+
+    let Some(handle) = open_companion_lib(fd) else { return };
+    let sym = unsafe { dlsym(handle, c"zn_companion_module".as_ptr()) };
+    let module = sym as *const ZygiskNextCompanionModule;
+    if module.is_null() || unsafe { (*module).on_companion_loaded.is_none() } {
+        unsafe { dlclose(handle) };
+        let _ = write_all(fd, &[0]);
+        return;
+    }
+    if write_all(fd, &[1]).is_err() {
+        return;
+    }
+    if let Some(loaded) = unsafe { (*module).on_companion_loaded } {
+        loaded();
+    }
+
+    let on_connected: Option<unsafe extern "C" fn(c_int)> = unsafe { (*module).on_module_connected }
+        .map(|cb| unsafe { std::mem::transmute::<extern "C" fn(c_int), unsafe extern "C" fn(c_int)>(cb) });
+    run_companion_loop(
+        fd,
+        &ZN_CLIENT_THREADS,
+        ZN_MAX_CLIENT_THREADS,
+        |f| read_fd_with_flag(f).ok(),
+        on_connected,
+    );
 }
 
 /// Spawn a companion child (double-forked so init reaps it), send `name` + `lib_fd`,

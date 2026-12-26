@@ -221,10 +221,8 @@ static uintptr_t remote_call_impl(int pid, struct user_regs_struct *regs, uintpt
 
   regs->regs[30] = return_addr;
   regs->REG_IP = func_addr;
-#ifdef __aarch64__
   /* INFO: Clear PSTATE.BTYPE (bits 11:10) so entering a BTI-guarded page doesn't SIGILL. */
-  regs->pstate &= ~(0x3ULL << 10);
-#endif
+  regs->pstate &= ~(3ull << 10);
 
   if (!set_regs(pid, regs)) {
     LOGE("failed to set regs");
@@ -358,21 +356,25 @@ uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
 }
 
 
-#ifdef __aarch64__
-  #define AARCH64_PSTATE_BTYPE_MASK (3ull << 10)
-#endif
-
+#define AARCH64_PSTATE_BTYPE_MASK (3ull << 10)
 #define PTRACE_WAIT_TIMEOUT_MS 5000
 
-static uint64_t utils_monotonic_us(void) {
+uint64_t monotonic_us(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
 
+void backoff_nanosleep(int *polls) {
+  long sleep_ns = *polls < 4 ? 25000L : (*polls < 12 ? 100000L : 500000L);
+  (*polls)++;
+  struct timespec nap = { .tv_sec = 0, .tv_nsec = sleep_ns };
+  nanosleep(&nap, NULL);
+}
+
 /* INFO: Bounded waitpid for injector helpers: returns pid on success, -1 on error/timeout. */
 static pid_t waitpid_timeout(int pid, int *status, int flags, int timeout_ms) {
-  uint64_t deadline = utils_monotonic_us() + (uint64_t)timeout_ms * 1000ULL;
+  uint64_t deadline = monotonic_us() + (uint64_t)timeout_ms * 1000ULL;
   int polls = 0;
   while (1) {
     pid_t r = waitpid(pid, status, flags | WNOHANG);
@@ -381,14 +383,11 @@ static pid_t waitpid_timeout(int pid, int *status, int flags, int timeout_ms) {
       if (errno == EINTR) continue;
       return -1;
     }
-    if (utils_monotonic_us() >= deadline) {
+    if (monotonic_us() >= deadline) {
       errno = ETIMEDOUT;
       return -1;
     }
-    long sleep_ns = polls < 4 ? 25000L : (polls < 12 ? 100000L : 500000L);
-    polls++;
-    struct timespec nap = { .tv_sec = 0, .tv_nsec = sleep_ns };
-    nanosleep(&nap, NULL);
+    backoff_nanosleep(&polls);
   }
 }
 

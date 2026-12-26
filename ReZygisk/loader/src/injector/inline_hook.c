@@ -55,6 +55,18 @@ static size_t page_sz(void) {
   return s > 0 ? (size_t)s : 4096;
 }
 
+static uint8_t *try_mmap_exact(uintptr_t addr, size_t len) {
+  void *p = mmap((void *)addr, len, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  /* INFO: On kernels predating MAP_FIXED_NOREPLACE the flag is ignored and
+             addr is merely a hint; only accept the exact requested address. */
+  if (p != MAP_FAILED && p != (void *)addr) {
+    munmap(p, len);
+    return NULL;
+  }
+  return p == MAP_FAILED ? NULL : (uint8_t *)p;
+}
+
 static uint8_t *alloc_near_page_from_maps(uintptr_t base, size_t ps, size_t tramp_sz) {
   const uintptr_t max_dist = 126ULL * 1024ULL * 1024ULL;
   uintptr_t lo_lim = base > max_dist + 0x10000ULL ? (base - max_dist) : 0x10000ULL;
@@ -77,16 +89,8 @@ static uint8_t *alloc_near_page_from_maps(uintptr_t base, size_t ps, size_t tram
     uintptr_t gap_hi = s < hi_lim ? s : hi_lim;
     uintptr_t gap_lo = (prev_end + ps - 1) & ~(uintptr_t)(ps - 1);
     for (int tries = 0; tries < 4 && gap_lo < gap_hi && (gap_hi - gap_lo) >= tramp_sz; tries++, gap_lo += ps) {
-      void *p = mmap((void *)gap_lo, tramp_sz, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-      if (p != MAP_FAILED && p != (void *)gap_lo) {
-        munmap(p, tramp_sz);
-        p = MAP_FAILED;
-      }
-      if (p != MAP_FAILED) {
-        res = (uint8_t *)p;
-        goto done;
-      }
+      res = try_mmap_exact(gap_lo, tramp_sz);
+      if (res) goto done;
     }
 
     if (s >= hi_lim) {
@@ -99,13 +103,7 @@ static uint8_t *alloc_near_page_from_maps(uintptr_t base, size_t ps, size_t tram
   if (!res) {
     uintptr_t gap_lo = (prev_end + ps - 1) & ~(uintptr_t)(ps - 1);
     if (gap_lo < hi_lim && (hi_lim - gap_lo) >= tramp_sz) {
-      void *p = mmap((void *)gap_lo, tramp_sz, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-      if (p != MAP_FAILED && p != (void *)gap_lo) {
-        munmap(p, tramp_sz);
-        p = MAP_FAILED;
-      }
-      if (p != MAP_FAILED) res = (uint8_t *)p;
+      res = try_mmap_exact(gap_lo, tramp_sz);
     }
   }
 
@@ -126,17 +124,8 @@ static uint8_t *alloc_near_page(uintptr_t target, size_t tramp_sz) {
     uintptr_t candidates[2] = { base + off, base > off ? base - off : 0 };
     for (int k = 0; k < 2; k++) {
       if (candidates[k] < 0x10000ULL) continue;
-      void *p = mmap((void *)candidates[k], tramp_sz, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-      /* INFO: On kernels predating MAP_FIXED_NOREPLACE the flag is ignored and
-                 addr is merely a hint, so the mapping can land far from target
-                 and put the relay branch outside AArch64's ±128 MiB range. Only
-                 accept the exact address requested; release any relocated map. */
-      if (p != MAP_FAILED && p != (void *)candidates[k]) {
-        munmap(p, tramp_sz);
-        p = MAP_FAILED;
-      }
-      if (p != MAP_FAILED) return (uint8_t *)p;
+      uint8_t *p = try_mmap_exact(candidates[k], tramp_sz);
+      if (p) return p;
     }
   }
 
