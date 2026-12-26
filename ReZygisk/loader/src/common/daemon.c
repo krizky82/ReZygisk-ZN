@@ -16,7 +16,7 @@
 #include "daemon.h"
 #include "zn_loader_abi.h"
 
-#define SOCKET_FILE_NAME LP_SELECT("cp32", "cp64") ".sock"
+#define SOCKET_FILE_NAME "ipc64.sock"
 
 #define RZ_CLIENT_TIMEOUT_SEC 12
 

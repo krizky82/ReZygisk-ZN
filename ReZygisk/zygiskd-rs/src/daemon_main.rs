@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 const PATH_MODULES_DIR: &str = "/data/adb/modules";
 const TMP_PATH: &str = crate::paths::STATE_DIR;
 const CONTROLLER_SOCKET: &str = concat!(state_dir!(), "/init_monitor");
-const PATH_CP_NAME: &str = concat!(state_dir!(), "/cp64.sock");
+const PATH_CP_NAME: &str = concat!(state_dir!(), "/ipc64.sock");
 const ARCH_STR: &str = "arm64-v8a";
 const ZKSU_VERSION: &str = "v1.0.0";
 
@@ -130,7 +130,7 @@ fn create_daemon_socket() -> Option<OwnedFd> {
     }
     let _ = fs::set_permissions(PATH_CP_NAME, std::os::unix::fs::PermissionsExt::from_mode(0o660));
     if let Ok(cpath) = CString::new(PATH_CP_NAME) {
-        let ctx = b"u:object_r:zygisk_file:s0\0";
+        let ctx = b"u:object_r:sys_ipc_file:s0\0";
         let rc = unsafe {
             lsetxattr(
                 cpath.as_ptr(),
@@ -835,7 +835,7 @@ mod rule011_038_tests {
     #[test]
     fn rule038_socket_and_opcode_constants() {
         assert_eq!(CONTROLLER_SOCKET, "/data/adb/rezygisk-zn/init_monitor");
-        assert_eq!(PATH_CP_NAME, "/data/adb/rezygisk-zn/cp64.sock");
+        assert_eq!(PATH_CP_NAME, "/data/adb/rezygisk-zn/ipc64.sock");
         assert_eq!(TMP_PATH, "/data/adb/rezygisk-zn");
         assert_eq!(ZYGOTE_INJECTED, 4);
         assert_eq!(DAEMON_SET_INFO, 6);

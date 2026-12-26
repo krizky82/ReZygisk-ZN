@@ -642,7 +642,24 @@ static int64_t monotonic_sec(void) {
   return (int64_t)now.tv_sec;
 }
 
-static bool should_stop_inject64(void) {
+static unsigned long read_pid_starttime(pid_t pid);
+static pid_t last_zygote64_pid = 0;
+static unsigned long last_zygote64_start = 0;
+
+static bool should_stop_inject64(pid_t pid) {
+  unsigned long st = read_pid_starttime(pid);
+  if (last_zygote64_pid == 0) {
+    last_zygote64_pid = pid;
+    last_zygote64_start = st;
+    return false;
+  }
+  if (kill(last_zygote64_pid, 0) == 0 &&
+      (last_zygote64_start == 0 || read_pid_starttime(last_zygote64_pid) == last_zygote64_start)) {
+    /* Previous zygote64 is still alive (same starttime); this exec is not a restart. */
+    return false;
+  }
+  last_zygote64_pid = pid;
+  last_zygote64_start = st;
   return zygote_limiter_hit(&limiter64, monotonic_sec());
 }
 
@@ -997,8 +1014,8 @@ static bool handoff_to_tracer(int pid, const char *tracer) {
 
 /* Gate for a 64-bit zygote exec: false (with tracing stopped) when it restarts too often or the
    daemon cannot be brought up. */
-static bool zygote64_may_inject(void) {
-  if (should_stop_inject64()) {
+static bool zygote64_may_inject(pid_t pid) {
+  if (should_stop_inject64(pid)) {
     LOGW("Zygote64 restart too much times, stop injecting");
 
     tracing_state = STOPPING;
@@ -1041,7 +1058,7 @@ static bool handle_exec_event(int pid) {
   if (tracing_state != TRACING) {
     LOGW("stop injecting %d because not tracing", pid);
   } else if (strcmp(program, APP_PROCESS_64) == 0) {
-    if (zygote64_may_inject()) did_inject = handoff_to_tracer(pid, "./bin/zygisk-ptrace64");
+    if (zygote64_may_inject(pid)) did_inject = handoff_to_tracer(pid, "./bin/zygisk-ptrace64");
   } else if (zn_has_target(program)) {
     did_inject = inject_zn_target(pid, program);
   }
@@ -1360,7 +1377,7 @@ static bool wait_until_stopped(pid_t pid, int timeout_ms) {
 }
 
 static bool ensure_daemon_created(void);
-static bool should_stop_inject64(void);
+static bool should_stop_inject64(pid_t pid);
 
 static void zn_exec_callback(void) {
   struct zn_exec_event ev;
@@ -1394,7 +1411,7 @@ static void zn_exec_callback(void) {
     bool did_inject = false;
 
     if (strcmp(ev.path, APP_PROCESS_64) == 0) {
-      if (should_stop_inject64()) {
+      if (should_stop_inject64(pid)) {
         LOGW("zn_exec: Zygote64 restarted too many times, stopping");
         tracing_state = STOPPED;
         monitor_stop_reason = "Zygote crashed";
